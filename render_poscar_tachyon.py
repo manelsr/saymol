@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -50,6 +51,8 @@ TRANSITION_METALS = {
     "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
     "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
 }
+TACHYON_PROGRESS = re.compile(r"Rendering Progress:\s+(\d{1,3})% complete")
+RenderProgress = Callable[[str, int | None], None]
 
 
 @dataclass(frozen=True)
@@ -290,23 +293,43 @@ def scene_text(
 
 
 def run_tachyon(
-    executable: Path, scene: str, destination: Path, workdir: Path, *, mask_only: bool = False
+    executable: Path, scene: str, destination: Path, workdir: Path, *,
+    mask_only: bool = False, progress: RenderProgress | None = None,
 ) -> Image.Image:
     # Keep user filenames out of Tachyon's temporary filenames.
     pass_name = "mask" if mask_only else "color"
     scene_path = workdir / f"{pass_name}.dat"
     targa_path = workdir / f"{pass_name}.tga"
     scene_path.write_text(scene, encoding="ascii")
-    result = subprocess.run(
+    percent = 0
+    if progress is not None:
+        progress(pass_name, percent)
+    messages = []
+    with subprocess.Popen(
         [str(executable), scene_path.name, "-o", targa_path.name, "-format", "TARGA", "-V"],
         cwd=workdir,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
-    )
-    if result.returncode or not targa_path.is_file():
-        detail = (result.stdout + "\n" + result.stderr).strip()
+        errors="replace",
+    ) as process:
+        # Text mode also splits the carriage returns used by this progress meter.
+        assert process.stdout is not None
+        for line in process.stdout:
+            match = TACHYON_PROGRESS.search(line)
+            if match is None:
+                messages.append(line)
+            elif progress is not None:
+                reported = int(match[1])
+                if percent < reported <= 100:
+                    percent = reported
+                    progress(pass_name, percent)
+        returncode = process.wait()
+    if returncode or not targa_path.is_file():
+        detail = "".join(messages).strip()
         raise RuntimeError(f"Tachyon no pudo renderizar {destination.name}:\n{detail}")
-    return Image.open(targa_path).convert("RGB")
+    with Image.open(targa_path) as image:
+        return image.convert("RGB")
 
 
 def load_geometry(
@@ -402,6 +425,7 @@ def render_structure(
     orientation: CameraOrientation | None = None,
     geometry: StructureGeometry | None = None,
     frame_zoom: float = 1.0,
+    progress: RenderProgress | None = None,
 ) -> None:
     if destination.resolve() == source.resolve() or (
         destination.exists() and source.exists() and destination.samefile(source)
@@ -445,9 +469,13 @@ def render_structure(
 
     with tempfile.TemporaryDirectory(prefix="tachyon_render_") as temp_name:
         temp_dir = Path(temp_name)
-        rgb_image = run_tachyon(executable, color_scene, destination, temp_dir)
-        mask_image = run_tachyon(executable, mask_scene, destination, temp_dir, mask_only=True)
+        rgb_image = run_tachyon(executable, color_scene, destination, temp_dir, progress=progress)
+        mask_image = run_tachyon(
+            executable, mask_scene, destination, temp_dir, mask_only=True, progress=progress
+        )
 
+    if progress is not None:
+        progress("save", None)
     rgb = np.asarray(rgb_image, dtype=np.float32)
     mask_rgb = np.asarray(mask_image, dtype=np.float32)
     coverage = mask_rgb.max(axis=2)

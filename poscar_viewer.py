@@ -6,6 +6,7 @@ import math
 import tkinter as tk
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from queue import Empty, SimpleQueue
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import numpy as np
@@ -16,6 +17,7 @@ from render_poscar_tachyon import (
 
 
 FRAME_SURROUND = "#e3e7ed"
+PROGRESS_LABELS = {"color": "Color", "mask": "Máscara de transparencia", "save": "Guardando PNG…"}
 
 
 def plane_orientation(plane: str, cell: np.ndarray) -> CameraOrientation:
@@ -142,11 +144,11 @@ class PoscarViewer:
         self.element.current(0)
         self.update_color_sample()
         self.color_button.state(["!disabled"])
-        self.status.set(
-            f"{source.name}  ·  {len(geometry.symbols)} átomos  ·  {self.model}"
-            "  ·  Arrastra para girar · Desplaza para ampliar o reducir"
-        )
         if self.job is None:
+            self.status.set(
+                f"{source.name}  ·  {len(geometry.symbols)} átomos  ·  {self.model}"
+                "  ·  Arrastra para girar · Desplaza para ampliar o reducir"
+            )
             self.render_button.state(["!disabled"])
         self.reset_view()
 
@@ -293,16 +295,25 @@ class PoscarViewer:
             return
         self.output_dir = destination.parent
         self.render_button.state(["disabled"])
-        self.status.set(f"Renderizando {destination.name}…")
+        self.status.set("Color · 0 %")
+        updates: SimpleQueue[tuple[str, int | None]] = SimpleQueue()
         self.job = self.executor.submit(
             self.render, source, destination, destination.stem,
             orientation=camera, geometry=geometry, frame_zoom=zoom, colors=colors,
+            progress=lambda phase, percent: updates.put((phase, percent)),
         )
-        self.root.after(100, self.check_render, destination)
+        self.root.after(100, self.check_render, destination, updates)
 
-    def check_render(self, destination: Path):
+    def check_render(self, destination: Path, updates: SimpleQueue[tuple[str, int | None]]):
+        while True:
+            try:
+                phase, percent = updates.get_nowait()
+            except Empty:
+                break
+            label = PROGRESS_LABELS[phase]
+            self.status.set(label if percent is None else f"{label} · {percent} %")
         if not self.job.done():
-            self.root.after(100, self.check_render, destination)
+            self.root.after(100, self.check_render, destination, updates)
             return
         error = self.job.exception()
         self.job = None

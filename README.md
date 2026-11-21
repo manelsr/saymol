@@ -56,6 +56,10 @@ iluminación, las sombras y la transparencia de Tachyon. Las opciones de CLI
 como `--model`, `--color`,
 `--pixels` y `--output-dir` también se pueden pasar con `--viewer`.
 
+La barra de estado muestra el porcentaje de cada pasada de Tachyon, primero
+el color y después la máscara de transparencia. A continuación indica que
+se está guardando el PNG.
+
 ### Render directo por terminal
 
 Indica la ruta del POSCAR. `space-filling` es el modelo predeterminado; elige

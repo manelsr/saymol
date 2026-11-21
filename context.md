@@ -52,6 +52,8 @@ supersampling, luz direccional, sombras y ambient occlusion.
 - La vista previa y el render comparten la geometría, los ejes de cámara y el
   encuadre. El botón de render captura la orientación, el zoom y los colores
   actuales y permite elegir la ruta del PNG.
+- El visor lee en directo los porcentajes de Tachyon para el color y la
+  máscara de transparencia. Después muestra el estado de guardado del PNG.
 
 ## Colores y radios
 
