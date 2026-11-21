@@ -49,9 +49,12 @@ supersampling, luz direccional, sombras y ambient occlusion.
 - El visor perfila las esferas. Los botones + y − y el desplazamiento ajustan
   el zoom, y Restablecer vista recupera la orientación y el zoom iniciales.
 - El selector de elemento y Cambiar color… actualizan la paleta de la sesión.
+- El selector de modelo alterna entre CPK (espacio lleno) y bolas y varillas.
+  Cada modelo tiene una escala de esferas propia. El radio de enlace se ajusta
+  en Å en bolas y varillas.
 - La vista previa y el render comparten la geometría, los ejes de cámara y el
-  encuadre. El botón de render captura la orientación, el zoom y los colores
-  actuales y permite elegir la ruta del PNG.
+  encuadre. El botón de render captura el modelo, los radios, la orientación,
+  el zoom y los colores actuales y permite elegir la ruta del PNG.
 - El visor lee en directo los porcentajes de Tachyon para el color y la
   máscara de transparencia. Después muestra el estado de guardado del PNG.
 

@@ -12,12 +12,14 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 import numpy as np
 
 from render_poscar_tachyon import (
-    FALLBACK_COLOR, CameraOrientation, camera_frame, elevation_orientation, hex_rgb,
+    FALLBACK_COLOR, CameraOrientation, camera_frame, elevation_orientation, hex_rgb, read_structure,
 )
 
 
 FRAME_SURROUND = "#e3e7ed"
 PROGRESS_LABELS = {"color": "Color", "mask": "Máscara de transparencia", "save": "Guardando PNG…"}
+MODEL_NAMES = {"space-filling": "CPK (espacio lleno)", "ball-stick": "Bolas y varillas"}
+MODEL_KEYS = {label: model for model, label in MODEL_NAMES.items()}
 
 
 def plane_orientation(plane: str, cell: np.ndarray) -> CameraOrientation:
@@ -57,11 +59,14 @@ def rgb_hex(color: tuple[int, int, int]) -> str:
 
 class PoscarViewer:
     def __init__(
-        self, root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render
+        self, root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
+        *, bond_radius: float,
     ):
         self.root = root
         self.output_dir = output_dir
         self.model = model
+        self.sphere_scales = dict.fromkeys(MODEL_NAMES, 1.0)
+        self.bond_radius = bond_radius
         self.suffix = suffix
         self.initial_camera = initial_camera
         self.camera = initial_camera
@@ -74,6 +79,7 @@ class PoscarViewer:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.job: Future | None = None
         self.source = None
+        self.atoms = None
         self.geometry = None
         self.drag_origin = None
 
@@ -96,6 +102,33 @@ class PoscarViewer:
         self.color_button = ttk.Button(toolbar, text="Cambiar color…", command=self.choose_color)
         self.color_button.pack(side="left")
         self.color_button.state(["disabled"])
+
+        geometry_controls = ttk.Frame(root, padding=(10, 0, 10, 8))
+        geometry_controls.pack(fill="x")
+        ttk.Label(geometry_controls, text="Modelo").pack(side="left", padx=(0, 5))
+        self.model_choice = ttk.Combobox(
+            geometry_controls, values=tuple(MODEL_NAMES.values()), width=21, state="disabled",
+        )
+        self.model_choice.set(MODEL_NAMES[model])
+        self.model_choice.pack(side="left")
+        self.model_choice.bind("<<ComboboxSelected>>", self.apply_geometry)
+        ttk.Label(geometry_controls, text="Escala de esferas (×)").pack(side="left", padx=(14, 5))
+        self.sphere_input = tk.StringVar(value="1.0")
+        self.sphere_entry = ttk.Entry(
+            geometry_controls, textvariable=self.sphere_input, width=7, state="disabled",
+        )
+        self.sphere_entry.pack(side="left")
+        self.sphere_entry.bind("<Return>", self.apply_geometry)
+        ttk.Label(geometry_controls, text="Radio de enlaces (Å)").pack(side="left", padx=(14, 5))
+        self.bond_input = tk.StringVar(value=str(bond_radius))
+        self.bond_entry = ttk.Entry(
+            geometry_controls, textvariable=self.bond_input, width=7, state="disabled",
+        )
+        self.bond_entry.pack(side="left")
+        self.bond_entry.bind("<Return>", self.apply_geometry)
+        self.apply_button = ttk.Button(geometry_controls, text="Aplicar", command=self.apply_geometry)
+        self.apply_button.pack(side="left", padx=(9, 0))
+        self.apply_button.state(["disabled"])
 
         views = ttk.Frame(root, padding=(10, 0, 10, 8))
         views.pack(fill="x")
@@ -135,22 +168,72 @@ class PoscarViewer:
 
     def open_source(self, source: Path):
         try:
-            geometry = self.load(source)
+            atoms = read_structure(source)
+            geometry = self.load(
+                atoms, model=self.model, sphere_scale=self.sphere_scales[self.model],
+                bond_radius=self.bond_radius,
+            )
         except Exception as exc:
             messagebox.showerror("No se pudo abrir el POSCAR", str(exc), parent=self.root)
             return
-        self.source, self.geometry = source, geometry
+        self.source, self.atoms, self.geometry = source, atoms, geometry
         self.element.configure(state="readonly", values=sorted(set(geometry.symbols)))
         self.element.current(0)
         self.update_color_sample()
         self.color_button.state(["!disabled"])
+        self.model_choice.configure(state="readonly")
+        self.sphere_entry.state(["!disabled"])
+        if self.model == "ball-stick":
+            self.bond_entry.state(["!disabled"])
+        self.apply_button.state(["!disabled"])
+        self.show_structure_status()
         if self.job is None:
-            self.status.set(
-                f"{source.name}  ·  {len(geometry.symbols)} átomos  ·  {self.model}"
-                "  ·  Arrastra para girar · Desplaza para ampliar o reducir"
-            )
             self.render_button.state(["!disabled"])
         self.reset_view()
+
+    def show_structure_status(self):
+        if self.job is None:
+            self.status.set(
+                f"{self.source.name}  ·  {len(self.geometry.symbols)} átomos"
+                f"  ·  {MODEL_NAMES[self.model]}  ·  Arrastra para girar"
+            )
+
+    def apply_geometry(self, _event=None) -> bool:
+        if self.atoms is None:
+            return False
+        model = MODEL_KEYS[self.model_choice.get()]
+        try:
+            edited_scale = float(self.sphere_input.get().replace(",", "."))
+            bond_radius = float(self.bond_input.get().replace(",", "."))
+            if not (math.isfinite(edited_scale) and edited_scale > 0
+                    and math.isfinite(bond_radius) and bond_radius > 0):
+                raise ValueError
+        except ValueError:
+            self.model_choice.set(MODEL_NAMES[self.model])
+            messagebox.showerror(
+                "Radios de la estructura", "La escala y el radio deben ser números positivos.",
+                parent=self.root,
+            )
+            return False
+
+        if (model, edited_scale, bond_radius) == (self.model, self.sphere_scales[self.model], self.bond_radius):
+            return True
+        scale = edited_scale if model == self.model else self.sphere_scales[model]
+        try:
+            geometry = self.load(self.atoms, model=model, sphere_scale=scale, bond_radius=bond_radius)
+        except Exception as exc:
+            self.model_choice.set(MODEL_NAMES[self.model])
+            messagebox.showerror("No se pudo actualizar la estructura", str(exc), parent=self.root)
+            return False
+
+        self.sphere_scales[self.model] = edited_scale
+        self.model, self.bond_radius, self.geometry = model, bond_radius, geometry
+        self.sphere_input.set(str(scale))
+        self.bond_input.set(str(bond_radius))
+        self.bond_entry.configure(state="normal" if model == "ball-stick" else "disabled")
+        self.show_structure_status()
+        self.draw()
+        return True
 
     def update_color_sample(self, _event=None):
         color = self.colors.get(self.element.get(), FALLBACK_COLOR)
@@ -275,12 +358,12 @@ class PoscarViewer:
             self.canvas.create_rectangle(*area, fill=FRAME_SURROUND, width=0)
 
     def save_render(self):
-        if self.source is None or self.job is not None:
+        if self.source is None or self.job is not None or not self.apply_geometry():
             return
         source, geometry, camera = self.source, self.geometry, self.camera
-        zoom, colors = self.zoom, self.colors.copy()
+        model, zoom, colors = self.model, self.zoom, self.colors.copy()
         view_suffix = self.view_label.lower().replace("*", "_normal")
-        model_suffix = "_ball-stick" if self.model == "ball-stick" else ""
+        model_suffix = "_ball-stick" if model == "ball-stick" else ""
         stem = f"{source.stem}{self.suffix}_{view_suffix}{model_suffix}"
         initial_dir = self.output_dir if self.output_dir.is_dir() else self.output_dir.parent
         selected = filedialog.asksaveasfilename(
@@ -299,7 +382,7 @@ class PoscarViewer:
         updates: SimpleQueue[tuple[str, int | None]] = SimpleQueue()
         self.job = self.executor.submit(
             self.render, source, destination, destination.stem,
-            orientation=camera, geometry=geometry, frame_zoom=zoom, colors=colors,
+            orientation=camera, geometry=geometry, model=model, frame_zoom=zoom, colors=colors,
             progress=lambda phase, percent: updates.put((phase, percent)),
         )
         self.root.after(100, self.check_render, destination, updates)
@@ -329,13 +412,19 @@ class PoscarViewer:
         self.root.destroy()
 
 
-def run_viewer(source, output_dir, model, suffix, initial_camera, colors, bond_color, load, render):
+def run_viewer(
+    source, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
+    *, bond_radius: float,
+):
     try:
         root = tk.Tk()
     except tk.TclError as exc:
         print(f"No se pudo abrir la ventana del visor: {exc}")
         return 1
-    viewer = PoscarViewer(root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render)
+    viewer = PoscarViewer(
+        root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
+        bond_radius=bond_radius,
+    )
     if source is not None:
         viewer.open_source(source)
     root.mainloop()

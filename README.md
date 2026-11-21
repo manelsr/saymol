@@ -48,8 +48,15 @@ con la que abriste el POSCAR y el zoom al 100 %. Para cambiar el color de una
 especie, selecciónala en **Elemento** y pulsa **Cambiar color…**. Los cambios de
 color se mantienen durante la sesión.
 
+En **Modelo** puedes alternar entre **CPK (espacio lleno)** y **Bolas y
+varillas**. **Escala de esferas (×)** multiplica los radios de partida del
+modelo. Cada modelo conserva su escala durante la sesión. En **Bolas y
+varillas**, **Radio de enlaces (Å)** ajusta el grosor de los cilindros. Pulsa
+**Aplicar** o Enter para ver los cambios en el visor.
+
 Pulsa **Renderizar PNG…** y elige una carpeta y un nombre de archivo. Tachyon
-usa el ángulo, el zoom y los colores que tengas al pulsar el botón. El zoom
+usa el modelo, los radios, el ángulo, el zoom y los colores que tengas al
+pulsar el botón. El zoom
 puede recortar átomos en el borde del encuadre. Las esferas del visor llevan
 contornos para distinguir los átomos que se superponen. El PNG conserva la
 iluminación, las sombras y la transparencia de Tachyon. Las opciones de CLI

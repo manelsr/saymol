@@ -26,6 +26,7 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
+from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.io import read
 from PIL import Image, ImageDraw
@@ -332,8 +333,15 @@ def run_tachyon(
         return image.convert("RGB")
 
 
+def read_structure(source: Path) -> Atoms:
+    atoms = read(source, format="vasp")
+    if len(atoms) == 0:
+        raise ValueError("el POSCAR no contiene átomos")
+    return atoms
+
+
 def load_geometry(
-    source: Path,
+    source: Path | Atoms,
     *,
     ball_scale: float,
     model: str,
@@ -341,11 +349,9 @@ def load_geometry(
     include_metal_metal: bool,
     ball_stick_atom_scale: float,
     bond_radius: float,
+    sphere_scale: float = 1.0,
 ) -> StructureGeometry:
-    atoms = read(source, format="vasp")
-    if len(atoms) == 0:
-        raise ValueError("el POSCAR no contiene átomos")
-
+    atoms = source if isinstance(source, Atoms) else read_structure(source)
     cell = np.asarray(atoms.cell, dtype=float)
     # Keep fractional coordinates outside [0, 1) and use only listed atoms.
     xyz = atoms.get_scaled_positions(wrap=False) @ cell
@@ -356,6 +362,8 @@ def load_geometry(
     bonds = []
     if model == "ball-stick":
         radii *= ball_stick_atom_scale
+    radii *= sphere_scale
+    if model == "ball-stick":
         bonds = [
             (start, end, bond_radius)
             for start, end in find_bonds(atoms, xyz, radii, bond_factor, include_metal_metal)
@@ -385,6 +393,16 @@ def camera_frame(
     margin = 0.55
 
     if orbit:
+        if geometry.bonds:
+            starts, ends, bond_radii = zip(*geometry.bonds)
+            starts, ends = np.stack(starts), np.stack(ends)
+            axes = ends - starts
+            axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+            radial_span = np.sqrt(np.clip(1 - (axes @ basis.T)**2, 0, 1))
+            radial_span *= np.asarray(bond_radii)[:, None]
+            projected_starts, projected_ends = starts @ basis.T, ends @ basis.T
+            lower = np.minimum(lower, (np.minimum(projected_starts, projected_ends) - radial_span).min(axis=0))
+            upper = np.maximum(upper, (np.maximum(projected_starts, projected_ends) + radial_span).max(axis=0))
         pivot = geometry.xyz.mean(axis=0)
         center = basis @ pivot
         span = 2 * (np.maximum(center - lower, upper - center) + margin)
@@ -614,7 +632,7 @@ def main() -> int:
         return run_viewer(
             args.input[0] if args.input else None, args.output_dir, args.model, args.suffix,
             elevation_orientation(args.elevation), colors, args.bond_color,
-            partial(load_geometry, **geometry_options), render,
+            partial(load_geometry, **geometry_options), render, bond_radius=args.bond_radius,
         )
 
     inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]
