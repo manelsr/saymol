@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""Render POSCAR files with the standalone Tachyon ray tracer.
+
+Needs ASE, NumPy, Pillow, and the Tachyon executable. On macOS, the archived
+open-source Tachyon source can be built with:
+
+    git clone --depth 1 https://github.com/thesketh/Tachyon.git tachyon-src
+    make -C tachyon-src/unix macosx
+
+Then run `python3 render_poscar_tachyon.py`, or pass `--tachyon-bin PATH`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from ase.data import atomic_numbers, covalent_radii
+from ase.io import read
+from PIL import Image, ImageDraw
+
+
+DEFAULT_COLORS = {
+    "C": "#90908F",
+    "Ti": "#8E98BF",
+    "S": "#E07676",
+    "Ni": "#CD9351",
+}
+
+# OVITO van der Waals radii in Angstrom.
+VDW_RADII = {"C": 1.70, "S": 1.80, "Ti": 2.00, "Ni": 1.63}
+# Match the relative visual sizes in the supplied Tachyon/OVITO reference.
+DISPLAY_FACTORS = {"C": 0.65, "S": 0.80, "Ti": 1.00, "Ni": 1.03}
+DEFAULT_BALL_SCALE = 0.65
+INK = (48, 57, 69)
+OUTPUT_DIR = Path(__file__).resolve().parent / "renders_tachyon"
+TRANSITION_METALS = {
+    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+}
+
+
+def hex_rgb(value: str) -> tuple[int, int, int]:
+    value = value.strip().lstrip("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
+        raise argparse.ArgumentTypeError(f"Color {value!r}: se esperaba #RRGGBB")
+    return tuple(int(value[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def parse_colors(overrides: list[str]) -> dict[str, tuple[int, int, int]]:
+    colors = {element: hex_rgb(value) for element, value in DEFAULT_COLORS.items()}
+    for override in overrides:
+        if "=" not in override:
+            raise ValueError(f"Color inválido {override!r}; formato: Elemento=#RRGGBB")
+        element, value = override.split("=", 1)
+        if not re.fullmatch(r"[A-Z][a-z]?$", element.strip()):
+            raise ValueError(f"Símbolo químico inválido en {override!r}")
+        colors[element.strip()] = hex_rgb(value)
+    return colors
+
+
+def tachyon_executable(requested: Path | None) -> Path:
+    candidates = [requested] if requested else []
+    which = shutil.which("tachyon")
+    if which:
+        candidates.append(Path(which))
+    script_dir = Path(__file__).resolve().parent
+    candidates.extend(
+        [
+            script_dir / "tachyon",
+            script_dir / "tachyon-src/compile/macosx/tachyon",
+            script_dir / "tachyon-src/compile/macosx-thr/tachyon",
+            Path("tachyon-src/compile/macosx/tachyon"),
+            Path("tachyon-src/compile/macosx-thr/tachyon"),
+        ]
+    )
+    for candidate in candidates:
+        if candidate and candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(
+        "No encuentro Tachyon. Instálalo/compílalo (instrucciones en el encabezado) "
+        "o indica la ruta con --tachyon-bin."
+    )
+
+
+def find_bonds(
+    atoms,
+    xyz: np.ndarray,
+    atom_radii: list[float],
+    factor: float,
+    include_metal_metal: bool,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Find covalent neighbors explicitly present inside this POSCAR cell."""
+    symbols = atoms.get_chemical_symbols()
+    cov_radii = [float(covalent_radii[atomic_numbers[symbol]]) for symbol in symbols]
+    bonds: list[tuple[np.ndarray, np.ndarray]] = []
+    for i in range(len(atoms)):
+        for j in range(i + 1, len(atoms)):
+            if (
+                not include_metal_metal
+                and symbols[i] in TRANSITION_METALS
+                and symbols[j] in TRANSITION_METALS
+            ):
+                continue
+            # Use the direct in-cell separation, not a minimum-image distance:
+            # ball-and-stick must not invent atoms or bonds across boundaries.
+            displacement = np.asarray(xyz[j] - xyz[i], dtype=float)
+            distance = float(np.linalg.norm(displacement))
+            cutoff = factor * (cov_radii[i] + cov_radii[j])
+            if distance <= 1e-6 or distance > cutoff:
+                continue
+            direction = displacement / distance
+            # End rods just inside each ball, avoiding deep cylinder/sphere
+            # intersections that produce unnaturally dark AO pinholes.
+            trim_i = min(atom_radii[i] * 0.80, distance * 0.40)
+            trim_j = min(atom_radii[j] * 0.80, distance * 0.40)
+            start = xyz[i] + direction * trim_i
+            end = xyz[i] + displacement - direction * trim_j
+            if np.linalg.norm(end - start) > 1e-5:
+                bonds.append((start, end))
+    return bonds
+
+
+def scene_text(
+    atoms,
+    sphere_instances: list[tuple[str, np.ndarray, float]],
+    bond_instances: list[tuple[np.ndarray, np.ndarray, float]],
+    color_map: dict[str, tuple[int, int, int]],
+    bond_color: tuple[int, int, int],
+    model: str,
+    width: int,
+    height: int,
+    zoom: float,
+    camera_center: np.ndarray,
+    view_direction: np.ndarray,
+    up_direction: np.ndarray,
+    aa_samples: int,
+    ao_samples: int,
+    ao_brightness: float,
+    direct_brightness: float,
+    direct_rescale: float,
+    specular_amount: float,
+    mask_only: bool = False,
+) -> str:
+    lines = [
+        "BEGIN_SCENE",
+        f"  RESOLUTION {width} {height}",
+        "  BACKGROUND 0.0 0.0 0.0",
+    ]
+    if not mask_only:
+        lines.extend(
+            [
+                "  SHADER_MODE FULL",
+                "    AMBIENT_OCCLUSION",
+                f"      AMBIENT_COLOR {ao_brightness:.5f} {ao_brightness:.5f} {ao_brightness:.5f}",
+                f"      RESCALE_DIRECT {direct_rescale:.5f}",
+                f"      SAMPLES {ao_samples}",
+                "  END_SHADER_MODE",
+            ]
+        )
+    lines.extend(
+        [
+            "  CAMERA",
+            "    PROJECTION ORTHOGRAPHIC",
+            f"    ZOOM {zoom:.10f}",
+            "    ASPECTRATIO 1.0",
+            f"    ANTIALIASING {aa_samples}",
+            "    RAYDEPTH 8",
+            f"    CENTER {camera_center[0]:.10f} {camera_center[1]:.10f} {camera_center[2]:.10f}",
+            f"    VIEWDIR {view_direction[0]:.10f} {view_direction[1]:.10f} {view_direction[2]:.10f}",
+            f"    UPDIR {up_direction[0]:.10f} {up_direction[1]:.10f} {up_direction[2]:.10f}",
+            "  END_CAMERA",
+        ]
+    )
+
+    if not mask_only:
+        if view_direction[2] < -0.999:
+            light = np.array([-0.38, 0.48, 0.79], dtype=float)
+        else:
+            right_direction = np.cross(view_direction, up_direction)
+            light = -0.55 * view_direction + 0.65 * up_direction - 0.25 * right_direction
+        light /= np.linalg.norm(light)
+        brightness = direct_brightness
+        lines.extend(
+            [
+                "  DIRECTIONAL_LIGHT",
+                f"    DIRECTION {light[0]:.7f} {light[1]:.7f} {light[2]:.7f}",
+                f"    COLOR {brightness:.5f} {brightness:.5f} {brightness:.5f}",
+            ]
+        )
+
+    texture_colors = {
+        symbol: color_map.get(symbol, (130, 145, 160))
+        for symbol in sorted(set(atoms.get_chemical_symbols()))
+    }
+    if bond_instances:
+        texture_colors["BondMaterial"] = bond_color
+    for symbol, element_color in texture_colors.items():
+        rgb = (255, 255, 255) if mask_only else element_color
+        normalized = [channel / 255.0 for channel in rgb]
+        if mask_only:
+            ambient, diffuse, specular = 1.0, 0.0, 0.0
+        elif model == "ball-stick":
+            ambient, specular = 0.40, specular_amount
+            diffuse = 0.60 - specular
+        else:
+            ambient, specular = 0.20, specular_amount
+            diffuse = 0.80 - specular
+        lines.extend(
+            [
+                f"  TEXDEF {symbol}",
+                f"    AMBIENT {ambient:.4f} DIFFUSE {diffuse:.4f} SPECULAR {specular:.4f} OPACITY 1.0",
+                f"    COLOR {normalized[0]:.7f} {normalized[1]:.7f} {normalized[2]:.7f}",
+                "    TEXFUNC 0",
+            ]
+        )
+
+    for symbol, center, radius in sphere_instances:
+        lines.extend(
+            [
+                "  SPHERE",
+                f"    CENTER {center[0]:.10f} {center[1]:.10f} {center[2]:.10f}",
+                f"    RAD {radius:.10f}",
+                f"    {symbol}",
+            ]
+        )
+    for start, end, bond_radius in bond_instances:
+        axis = end - start
+        axis_length = float(np.linalg.norm(axis))
+        if axis_length <= 1e-8:
+            continue
+        normal = axis / axis_length
+        lines.extend(
+            [
+                "  FCYLINDER",
+                f"    BASE {start[0]:.10f} {start[1]:.10f} {start[2]:.10f}",
+                f"    APEX {end[0]:.10f} {end[1]:.10f} {end[2]:.10f}",
+                f"    RAD {bond_radius:.10f}",
+                "    BondMaterial",
+            ]
+        )
+        # Tachyon's finite cylinders are open-ended shells; add tiny disks at
+        # both ends. They sit inside the atom balls, closing pinholes in a
+        # side-on view without making visible caps.
+        for center in (start, end):
+            lines.extend(
+                [
+                    "  RING",
+                    f"    CENTER {center[0]:.10f} {center[1]:.10f} {center[2]:.10f}",
+                    f"    NORMAL {normal[0]:.10f} {normal[1]:.10f} {normal[2]:.10f}",
+                    "    INNER 0.0",
+                    f"    OUTER {bond_radius:.10f}",
+                    "    BondMaterial",
+                ]
+            )
+    lines.append("END_SCENE")
+    return "\n".join(lines) + "\n"
+
+
+def run_tachyon(executable: Path, scene: str, destination: Path, workdir: Path) -> Image.Image:
+    scene_path = workdir / f"{destination.stem}.dat"
+    targa_path = workdir / f"{destination.stem}.tga"
+    scene_path.write_text(scene, encoding="ascii")
+    result = subprocess.run(
+        [str(executable), str(scene_path), "-o", str(targa_path), "-format", "TARGA", "-V"],
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode or not targa_path.is_file():
+        detail = (result.stdout + "\n" + result.stderr).strip()
+        raise RuntimeError(f"Tachyon no pudo renderizar {destination.name}:\n{detail}")
+    return Image.open(targa_path).convert("RGB")
+
+
+def render_structure(
+    source: Path,
+    destination: Path,
+    image_label: str,
+    executable: Path,
+    colors: dict[str, tuple[int, int, int]],
+    longest_edge: int,
+    ball_scale: float,
+    model: str,
+    bond_factor: float,
+    include_metal_metal: bool,
+    ball_stick_atom_scale: float,
+    bond_radius: float,
+    bond_color: tuple[int, int, int],
+    aa_samples: int,
+    ao_samples: int,
+    ao_brightness: float,
+    direct_brightness: float,
+    direct_rescale: float,
+    specular_amount: float,
+    elevation_degrees: float,
+) -> None:
+    atoms = read(source, format="vasp")
+    if len(atoms) == 0:
+        raise ValueError("el POSCAR no contiene átomos")
+
+    cell = np.asarray(atoms.cell, dtype=float)
+    a, b = cell[0], cell[1]
+    # Preserve fractional coordinates as written; some POSCARs intentionally
+    # store a supercell as unwrapped coordinates beyond [0, 1).
+    scaled = atoms.get_scaled_positions(wrap=False)
+    xyz = scaled @ cell
+    xy = xyz[:, :2]
+    corners = np.array([[0.0, 0.0], a[:2], b[:2], a[:2] + b[:2]])
+    vdw_radii = [
+        VDW_RADII.get(atom.symbol, 1.35) * DISPLAY_FACTORS.get(atom.symbol, 1.0) * ball_scale
+        for atom in atoms
+    ]
+    radii = (
+        [radius * ball_stick_atom_scale for radius in vdw_radii]
+        if model == "ball-stick"
+        else vdw_radii
+    )
+    base_bonds = (
+        find_bonds(atoms, xyz, radii, bond_factor, include_metal_metal)
+        if model == "ball-stick"
+        else []
+    )
+
+    # A near-cenital camera angle retains the XY presentation while exposing
+    # some layer height, as in Tachyon's molecular-graphics view.
+    elevation = math.radians(elevation_degrees)
+    sin_elev, cos_elev = math.sin(elevation), math.cos(elevation)
+    view_direction = np.array([0.0, sin_elev, -cos_elev])
+    up_direction = np.array([0.0, cos_elev, sin_elev])
+    z = atoms.positions[:, 2]
+    z_reference = float(np.mean(z))
+    cell_xy = corners
+    projected_cell_v = cell_xy[:, 1] * cos_elev + z_reference * sin_elev
+    projected_atoms_v = xy[:, 1] * cos_elev + z * sin_elev
+    padding = max(radii) + 0.55
+    frame_margin = 0.55
+    xmin = min(float(np.min(cell_xy[:, 0])), float(np.min(xy[:, 0] - radii))) - frame_margin
+    xmax = max(float(np.max(cell_xy[:, 0])), float(np.max(xy[:, 0] + radii))) + frame_margin
+    ymin = min(float(np.min(projected_cell_v)), float(np.min(projected_atoms_v - radii))) - frame_margin
+    ymax = max(float(np.max(projected_cell_v)), float(np.max(projected_atoms_v + radii))) + frame_margin
+
+    # Both representations use exactly the atoms listed in the POSCAR. The
+    # ball-and-stick rods are only drawn between pairs inside this unit cell.
+    sphere_instances = [(atom.symbol, xyz[index], radii[index]) for index, atom in enumerate(atoms)]
+    bond_instances = [(start, end, bond_radius) for start, end in base_bonds]
+    span_x, span_y = xmax - xmin, ymax - ymin
+    scale = (longest_edge - 2) / max(span_x, span_y)
+    width = int(round(span_x * scale)) + 2
+    art_height = int(round(span_y * scale)) + 2
+    footer_height = max(150, int(longest_edge * 0.085))
+    zoom = 1.0 / span_y
+    projected_center_u = (xmin + xmax) * 0.5
+    projected_center_v = (ymin + ymax) * 0.5
+    target = np.array(
+        [projected_center_u, projected_center_v * cos_elev, projected_center_v * sin_elev]
+    )
+    camera_distance = max(30.0, float(np.ptp(z)) + max(span_x, span_y) * 3.0)
+    camera_center = target - view_direction * camera_distance
+
+    color_scene = scene_text(
+        atoms, sphere_instances, bond_instances, colors, bond_color, model,
+        width, art_height, zoom, camera_center, view_direction, up_direction,
+        aa_samples, ao_samples, ao_brightness, direct_brightness, direct_rescale, specular_amount,
+    )
+    mask_scene = scene_text(
+        atoms, sphere_instances, bond_instances, colors, bond_color, model,
+        width, art_height, zoom, camera_center, view_direction, up_direction,
+        aa_samples, 0, 1.0, 0.0, 0.0, 0.0, mask_only=True,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="tachyon_render_") as temp_name:
+        temp_dir = Path(temp_name)
+        rgb_image = run_tachyon(executable, color_scene, destination, temp_dir)
+        mask_image = run_tachyon(executable, mask_scene, destination.with_name(destination.stem + "_mask"), temp_dir)
+
+    rgb = np.asarray(rgb_image, dtype=np.float32)
+    mask_rgb = np.asarray(mask_image, dtype=np.float32)
+    coverage = mask_rgb.max(axis=2)
+    peak = max(float(np.percentile(coverage, 99.9)), 1.0)
+    alpha = np.clip(coverage / peak, 0.0, 1.0)
+
+    # Tachyon writes RGB/Targa, so a second solid-white pass supplies the exact
+    # antialiased silhouette. Unpremultiply the color pass to retain clean edges.
+    unpremultiplied = np.zeros_like(rgb)
+    visible = alpha > (0.5 / 255.0)
+    unpremultiplied[visible] = rgb[visible] / alpha[visible, None]
+    rgba = np.dstack(
+        (np.clip(unpremultiplied, 0, 255).astype(np.uint8), np.rint(alpha * 255).astype(np.uint8))
+    )
+    art = Image.fromarray(rgba, mode="RGBA")
+
+    canvas = Image.new("RGBA", (width, art_height + footer_height), (0, 0, 0, 0))
+    canvas.alpha_composite(art, (0, 0))
+    draw = ImageDraw.Draw(canvas)
+    font_size = max(15, int(longest_edge * 0.020))
+    from PIL import ImageFont
+
+    try:
+        font = ImageFont.truetype("Arial.ttf", font_size)
+        small_font = ImageFont.truetype("Arial.ttf", max(12, int(font_size * 0.68)))
+    except OSError:
+        font = ImageFont.load_default(size=font_size)
+        small_font = ImageFont.load_default(size=max(12, int(font_size * 0.68)))
+
+    footer_y = art_height + footer_height // 2
+    margin_px = max(20, int(padding * scale * 0.5))
+    title = image_label
+    title_box = draw.textbbox((0, 0), title, font=font)
+    title_y = footer_y - (title_box[3] - title_box[1]) // 2 - title_box[1]
+    draw.text((margin_px, title_y), title, fill=INK, font=font)
+
+    species = sorted(set(atoms.get_chemical_symbols()), key=lambda symbol: (symbol not in colors, symbol))
+    items = []
+    for symbol in species:
+        box = draw.textbbox((0, 0), symbol, font=small_font)
+        items.append((symbol, colors.get(symbol, (130, 145, 160)), box[2] - box[0], box[3] - box[1], box[1]))
+    dot = max(12, int(longest_edge * 0.008))
+    gap, dot_gap = max(14, int(longest_edge * 0.012)), max(8, int(longest_edge * 0.006))
+    legend_width = sum(dot + dot_gap + item[2] for item in items) + max(0, len(items) - 1) * gap
+    x = width - margin_px - legend_width
+    for symbol, color, text_width, text_height, text_top in items:
+        draw.ellipse((x, footer_y - dot // 2, x + dot, footer_y + dot // 2), fill=color)
+        text_x = x + dot + dot_gap
+        text_y = footer_y - text_height // 2 - text_top
+        draw.text((text_x, text_y), symbol, fill=INK, font=small_font)
+        x = text_x + text_width + gap
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(destination, format="PNG", optimize=True, dpi=(300, 300))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Renderiza POSCAR con el motor Tachyon: AO, sombras y supersampling."
+    )
+    parser.add_argument("-i", "--input", action="append", type=Path, help="POSCAR; se puede repetir")
+    parser.add_argument("-o", "--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--tachyon-bin", type=Path, help="ruta al ejecutable Tachyon")
+    parser.add_argument("--pixels", type=int, default=3600, help="lado más largo (default 3600)")
+    parser.add_argument("--model", choices=("space-filling", "ball-stick"), default="space-filling",
+                        help="representación atómica (default: space-filling)")
+    parser.add_argument("--ball-scale", type=float, default=DEFAULT_BALL_SCALE)
+    parser.add_argument("--ball-stick-atom-scale", type=float, default=0.42,
+                        help="factor de radio de esfera en ball-stick (default 0.42)")
+    parser.add_argument("--bond-factor", type=float, default=1.20,
+                        help="corte de enlace: factor por suma de radios covalentes (default 1.20)")
+    parser.add_argument("--bond-radius", type=float, default=0.095,
+                        help="radio de varillas en Angstrom (default 0.095)")
+    parser.add_argument("--bond-color", type=hex_rgb, default=hex_rgb("#7C8490"),
+                        help="color de los enlaces (default #7C8490)")
+    parser.add_argument("--exclude-metal-metal", action="store_true",
+                        help="omite enlaces metal-metal si la red queda demasiado densa")
+    parser.add_argument("--aa-samples", type=int, default=8, help="supersampling de Tachyon (default 8)")
+    parser.add_argument("--ao-samples", type=int, default=64, help="muestras de ambient occlusion (default 64)")
+    parser.add_argument("--ao-brightness", type=float, default=1.0, help="luz ambiental AO, 0-1")
+    parser.add_argument("--direct-brightness", type=float, default=1.0, help="luz direccional, 0-1")
+    parser.add_argument("--direct-rescale", type=float, default=0.35,
+                        help="factor de luz directa en Tachyon (default 0.35; menor=menos sombra dura)")
+    parser.add_argument("--specular", type=float, default=0.0,
+                        help="reflejo especular, 0 lo elimina (default 0)")
+    parser.add_argument("--elevation", type=float, default=0.0,
+                        help="inclinación desde XY: 0=cenital, 90=lateral (default 0)")
+    parser.add_argument("--suffix", default="", help="sufijo para el nombre del PNG (p. ej. _side)")
+    parser.add_argument("--color", action="append", default=[], metavar="ELEMENTO=#RRGGBB")
+    args = parser.parse_args()
+
+    if args.pixels < 800 or args.ball_scale <= 0:
+        parser.error("--pixels debe ser >=800 y --ball-scale >0")
+    if not 0 < args.ball_stick_atom_scale <= 1 or args.bond_factor <= 0 or args.bond_radius <= 0:
+        parser.error("--ball-stick-atom-scale debe estar en (0,1], --bond-factor y --bond-radius >0")
+    if args.aa_samples < 0 or args.ao_samples < 1:
+        parser.error("--aa-samples debe ser >=0 y --ao-samples >=1")
+    if not 0 <= args.ao_brightness <= 1 or not 0 <= args.direct_brightness <= 1:
+        parser.error("--ao-brightness y --direct-brightness deben estar entre 0 y 1")
+    if not 0 <= args.direct_rescale <= 2:
+        parser.error("--direct-rescale debe estar entre 0 y 2")
+    if not 0 <= args.specular <= 0.3:
+        parser.error("--specular debe estar entre 0 y 0.3")
+    if not 0 <= args.elevation <= 90:
+        parser.error("--elevation debe estar entre 0 y 90 grados")
+
+    try:
+        colors = parse_colors(args.color)
+        executable = tachyon_executable(args.tachyon_bin)
+    except (ValueError, argparse.ArgumentTypeError, FileNotFoundError) as exc:
+        parser.error(str(exc))
+
+    inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]
+    if not inputs:
+        parser.error("no encontré POSCAR*; indica uno o más archivos con -i")
+
+    failed = False
+    for source in inputs:
+        if not source.is_file():
+            print(f"ERROR: no existe {source}", file=sys.stderr)
+            failed = True
+            continue
+        model_suffix = "_ball-stick" if args.model == "ball-stick" else ""
+        image_label = f"{source.name}{args.suffix}{model_suffix}"
+        destination = args.output_dir / f"{source.stem}{args.suffix}{model_suffix}.png"
+        try:
+            render_structure(
+                source, destination, image_label, executable, colors, args.pixels, args.ball_scale,
+                args.model, args.bond_factor, not args.exclude_metal_metal,
+                args.ball_stick_atom_scale, args.bond_radius, args.bond_color,
+                args.aa_samples, args.ao_samples, args.ao_brightness, args.direct_brightness,
+                args.direct_rescale, args.specular, args.elevation,
+            )
+            print(f"Render Tachyon guardado: {destination}")
+        except Exception as exc:
+            print(f"ERROR al renderizar {source}: {exc}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
