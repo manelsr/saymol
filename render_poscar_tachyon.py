@@ -20,6 +20,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +49,26 @@ TRANSITION_METALS = {
     "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
     "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
 }
+
+
+@dataclass(frozen=True)
+class CameraOrientation:
+    view: np.ndarray
+    up: np.ndarray
+
+    @property
+    def right(self) -> np.ndarray:
+        # Camera raster convention in Tachyon's camera_init().
+        return np.cross(self.up, self.view)
+
+
+@dataclass(frozen=True)
+class StructureGeometry:
+    xyz: np.ndarray
+    cell: np.ndarray
+    symbols: list[str]
+    radii: np.ndarray
+    bonds: list[tuple[np.ndarray, np.ndarray, float]]
 
 
 def hex_rgb(value: str) -> tuple[int, int, int]:
@@ -131,7 +153,7 @@ def find_bonds(
 
 
 def scene_text(
-    atoms,
+    symbols: list[str],
     sphere_instances: list[tuple[str, np.ndarray, float]],
     bond_instances: list[tuple[np.ndarray, np.ndarray, float]],
     color_map: dict[str, tuple[int, int, int]],
@@ -200,7 +222,7 @@ def scene_text(
 
     texture_colors = {
         symbol: color_map.get(symbol, (130, 145, 160))
-        for symbol in sorted(set(atoms.get_chemical_symbols()))
+        for symbol in sorted(set(symbols))
     }
     if bond_instances:
         texture_colors["BondMaterial"] = bond_color
@@ -266,12 +288,16 @@ def scene_text(
     return "\n".join(lines) + "\n"
 
 
-def run_tachyon(executable: Path, scene: str, destination: Path, workdir: Path) -> Image.Image:
-    scene_path = workdir / f"{destination.stem}.dat"
-    targa_path = workdir / f"{destination.stem}.tga"
+def run_tachyon(
+    executable: Path, scene: str, destination: Path, workdir: Path, *, mask_only: bool = False
+) -> Image.Image:
+    # Keep user filenames out of Tachyon's temporary filenames.
+    pass_name = "mask" if mask_only else "color"
+    scene_path = workdir / f"{pass_name}.dat"
+    targa_path = workdir / f"{pass_name}.tga"
     scene_path.write_text(scene, encoding="ascii")
     result = subprocess.run(
-        [str(executable), str(scene_path), "-o", str(targa_path), "-format", "TARGA", "-V"],
+        [str(executable), scene_path.name, "-o", targa_path.name, "-format", "TARGA", "-V"],
         cwd=workdir,
         capture_output=True,
         text=True,
@@ -280,6 +306,73 @@ def run_tachyon(executable: Path, scene: str, destination: Path, workdir: Path) 
         detail = (result.stdout + "\n" + result.stderr).strip()
         raise RuntimeError(f"Tachyon no pudo renderizar {destination.name}:\n{detail}")
     return Image.open(targa_path).convert("RGB")
+
+
+def load_geometry(
+    source: Path,
+    *,
+    ball_scale: float,
+    model: str,
+    bond_factor: float,
+    include_metal_metal: bool,
+    ball_stick_atom_scale: float,
+    bond_radius: float,
+) -> StructureGeometry:
+    atoms = read(source, format="vasp")
+    if len(atoms) == 0:
+        raise ValueError("el POSCAR no contiene átomos")
+
+    cell = np.asarray(atoms.cell, dtype=float)
+    # Keep fractional coordinates outside [0, 1) and use only listed atoms.
+    xyz = atoms.get_scaled_positions(wrap=False) @ cell
+    radii = np.array([
+        VDW_RADII.get(atom.symbol, 1.35) * DISPLAY_FACTORS.get(atom.symbol, 1.0) * ball_scale
+        for atom in atoms
+    ])
+    bonds = []
+    if model == "ball-stick":
+        radii *= ball_stick_atom_scale
+        bonds = [
+            (start, end, bond_radius)
+            for start, end in find_bonds(atoms, xyz, radii, bond_factor, include_metal_metal)
+        ]
+    return StructureGeometry(xyz, cell, atoms.get_chemical_symbols(), radii, bonds)
+
+
+def elevation_orientation(degrees: float) -> CameraOrientation:
+    elevation = math.radians(degrees)
+    sin_elev, cos_elev = math.sin(elevation), math.cos(elevation)
+    return CameraOrientation(
+        np.array([0.0, sin_elev, -cos_elev]),
+        np.array([0.0, cos_elev, sin_elev]),
+    )
+
+
+def camera_frame(
+    geometry: StructureGeometry, orientation: CameraOrientation, *, orbit: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the target point and visible span along the raster axes."""
+    basis = np.stack((orientation.right, orientation.up))
+    projected = geometry.xyz @ basis.T
+    radii = geometry.radii[:, None]
+    lower = np.min(projected - radii, axis=0)
+    upper = np.max(projected + radii, axis=0)
+    margin = 0.55
+
+    if orbit:
+        pivot = geometry.xyz.mean(axis=0)
+        center = basis @ pivot
+        span = 2 * (np.maximum(center - lower, upper - center) + margin)
+        return pivot, span
+
+    # Retain the CLI's in-plane cell footprint for the legacy elevation views.
+    a, b = geometry.cell[:2]
+    footprint = np.array([np.zeros(3), a, b, a + b])
+    footprint[:, 2] = geometry.xyz[:, 2].mean()
+    projected_cell = footprint @ basis.T
+    lower = np.minimum(lower, projected_cell.min(axis=0)) - margin
+    upper = np.maximum(upper, projected_cell.max(axis=0)) + margin
+    return ((lower + upper) * 0.5) @ basis, upper - lower
 
 
 def render_structure(
@@ -303,77 +396,46 @@ def render_structure(
     direct_rescale: float,
     specular_amount: float,
     elevation_degrees: float,
+    *,
+    orientation: CameraOrientation | None = None,
+    geometry: StructureGeometry | None = None,
 ) -> None:
-    atoms = read(source, format="vasp")
-    if len(atoms) == 0:
-        raise ValueError("el POSCAR no contiene átomos")
+    if destination.resolve() == source.resolve() or (
+        destination.exists() and source.exists() and destination.samefile(source)
+    ):
+        raise ValueError("el PNG de salida coincide con el POSCAR de entrada")
 
-    cell = np.asarray(atoms.cell, dtype=float)
-    a, b = cell[0], cell[1]
-    # Preserve fractional coordinates as written; some POSCARs intentionally
-    # store a supercell as unwrapped coordinates beyond [0, 1).
-    scaled = atoms.get_scaled_positions(wrap=False)
-    xyz = scaled @ cell
-    xy = xyz[:, :2]
-    corners = np.array([[0.0, 0.0], a[:2], b[:2], a[:2] + b[:2]])
-    vdw_radii = [
-        VDW_RADII.get(atom.symbol, 1.35) * DISPLAY_FACTORS.get(atom.symbol, 1.0) * ball_scale
-        for atom in atoms
-    ]
-    radii = (
-        [radius * ball_stick_atom_scale for radius in vdw_radii]
-        if model == "ball-stick"
-        else vdw_radii
-    )
-    base_bonds = (
-        find_bonds(atoms, xyz, radii, bond_factor, include_metal_metal)
-        if model == "ball-stick"
-        else []
-    )
-
-    # A near-cenital camera angle retains the XY presentation while exposing
-    # some layer height, as in Tachyon's molecular-graphics view.
-    elevation = math.radians(elevation_degrees)
-    sin_elev, cos_elev = math.sin(elevation), math.cos(elevation)
-    view_direction = np.array([0.0, sin_elev, -cos_elev])
-    up_direction = np.array([0.0, cos_elev, sin_elev])
-    z = atoms.positions[:, 2]
-    z_reference = float(np.mean(z))
-    cell_xy = corners
-    projected_cell_v = cell_xy[:, 1] * cos_elev + z_reference * sin_elev
-    projected_atoms_v = xy[:, 1] * cos_elev + z * sin_elev
-    padding = max(radii) + 0.55
-    frame_margin = 0.55
-    xmin = min(float(np.min(cell_xy[:, 0])), float(np.min(xy[:, 0] - radii))) - frame_margin
-    xmax = max(float(np.max(cell_xy[:, 0])), float(np.max(xy[:, 0] + radii))) + frame_margin
-    ymin = min(float(np.min(projected_cell_v)), float(np.min(projected_atoms_v - radii))) - frame_margin
-    ymax = max(float(np.max(projected_cell_v)), float(np.max(projected_atoms_v + radii))) + frame_margin
-
-    # Both representations use exactly the atoms listed in the POSCAR. The
-    # ball-and-stick rods are only drawn between pairs inside this unit cell.
-    sphere_instances = [(atom.symbol, xyz[index], radii[index]) for index, atom in enumerate(atoms)]
-    bond_instances = [(start, end, bond_radius) for start, end in base_bonds]
-    span_x, span_y = xmax - xmin, ymax - ymin
+    if geometry is None:
+        geometry = load_geometry(
+            source, ball_scale=ball_scale, model=model, bond_factor=bond_factor,
+            include_metal_metal=include_metal_metal, ball_stick_atom_scale=ball_stick_atom_scale,
+            bond_radius=bond_radius,
+        )
+    orbit = orientation is not None
+    camera = orientation if orbit else elevation_orientation(elevation_degrees)
+    target, (span_x, span_y) = camera_frame(geometry, camera, orbit=orbit)
+    view_direction, up_direction = camera.view, camera.up
+    padding = max(geometry.radii) + 0.55
+    sphere_instances = list(zip(geometry.symbols, geometry.xyz, geometry.radii))
     scale = (longest_edge - 2) / max(span_x, span_y)
     width = int(round(span_x * scale)) + 2
     art_height = int(round(span_y * scale)) + 2
     footer_height = max(150, int(longest_edge * 0.085))
     zoom = 1.0 / span_y
-    projected_center_u = (xmin + xmax) * 0.5
-    projected_center_v = (ymin + ymax) * 0.5
-    target = np.array(
-        [projected_center_u, projected_center_v * cos_elev, projected_center_v * sin_elev]
-    )
-    camera_distance = max(30.0, float(np.ptp(z)) + max(span_x, span_y) * 3.0)
+    if orbit:
+        depth = float(np.max(np.abs((geometry.xyz - target) @ view_direction))) + padding
+    else:
+        depth = float(np.ptp(geometry.xyz[:, 2]))
+    camera_distance = max(30.0, depth + max(span_x, span_y) * 3.0)
     camera_center = target - view_direction * camera_distance
 
     color_scene = scene_text(
-        atoms, sphere_instances, bond_instances, colors, bond_color, model,
+        geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
         width, art_height, zoom, camera_center, view_direction, up_direction,
         aa_samples, ao_samples, ao_brightness, direct_brightness, direct_rescale, specular_amount,
     )
     mask_scene = scene_text(
-        atoms, sphere_instances, bond_instances, colors, bond_color, model,
+        geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
         width, art_height, zoom, camera_center, view_direction, up_direction,
         aa_samples, 0, 1.0, 0.0, 0.0, 0.0, mask_only=True,
     )
@@ -381,7 +443,7 @@ def render_structure(
     with tempfile.TemporaryDirectory(prefix="tachyon_render_") as temp_name:
         temp_dir = Path(temp_name)
         rgb_image = run_tachyon(executable, color_scene, destination, temp_dir)
-        mask_image = run_tachyon(executable, mask_scene, destination.with_name(destination.stem + "_mask"), temp_dir)
+        mask_image = run_tachyon(executable, mask_scene, destination, temp_dir, mask_only=True)
 
     rgb = np.asarray(rgb_image, dtype=np.float32)
     mask_rgb = np.asarray(mask_image, dtype=np.float32)
@@ -419,7 +481,7 @@ def render_structure(
     title_y = footer_y - (title_box[3] - title_box[1]) // 2 - title_box[1]
     draw.text((margin_px, title_y), title, fill=INK, font=font)
 
-    species = sorted(set(atoms.get_chemical_symbols()), key=lambda symbol: (symbol not in colors, symbol))
+    species = sorted(set(geometry.symbols), key=lambda symbol: (symbol not in colors, symbol))
     items = []
     for symbol in species:
         box = draw.textbbox((0, 0), symbol, font=small_font)
@@ -444,6 +506,7 @@ def main() -> int:
         description="Renderiza POSCAR con el motor Tachyon: AO, sombras y supersampling."
     )
     parser.add_argument("-i", "--input", action="append", type=Path, help="POSCAR; se puede repetir")
+    parser.add_argument("--viewer", action="store_true", help="abre el visor interactivo")
     parser.add_argument("-o", "--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--tachyon-bin", type=Path, help="ruta al ejecutable Tachyon")
     parser.add_argument("--pixels", type=int, default=3600, help="lado más largo (default 3600)")
@@ -495,6 +558,34 @@ def main() -> int:
     except (ValueError, argparse.ArgumentTypeError, FileNotFoundError) as exc:
         parser.error(str(exc))
 
+    geometry_options = dict(
+        ball_scale=args.ball_scale,
+        model=args.model,
+        bond_factor=args.bond_factor,
+        include_metal_metal=not args.exclude_metal_metal,
+        ball_stick_atom_scale=args.ball_stick_atom_scale,
+        bond_radius=args.bond_radius,
+    )
+    render = partial(
+        render_structure, executable=executable, colors=colors, longest_edge=args.pixels,
+        bond_color=args.bond_color, aa_samples=args.aa_samples, ao_samples=args.ao_samples,
+        ao_brightness=args.ao_brightness, direct_brightness=args.direct_brightness,
+        direct_rescale=args.direct_rescale, specular_amount=args.specular,
+        elevation_degrees=args.elevation, **geometry_options,
+    )
+    if args.viewer:
+        if args.input and len(args.input) > 1:
+            parser.error("--viewer admite un POSCAR inicial")
+        try:
+            from poscar_viewer import run_viewer
+        except ImportError as exc:
+            parser.error(f"el visor necesita un intérprete Python con Tkinter ({exc})")
+        return run_viewer(
+            args.input[0] if args.input else None, args.output_dir, args.model, args.suffix,
+            elevation_orientation(args.elevation), colors, args.bond_color,
+            partial(load_geometry, **geometry_options), render,
+        )
+
     inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]
     if not inputs:
         parser.error("no encontré POSCAR*; indica uno o más archivos con -i")
@@ -509,13 +600,7 @@ def main() -> int:
         image_label = f"{source.name}{args.suffix}{model_suffix}"
         destination = args.output_dir / f"{source.stem}{args.suffix}{model_suffix}.png"
         try:
-            render_structure(
-                source, destination, image_label, executable, colors, args.pixels, args.ball_scale,
-                args.model, args.bond_factor, not args.exclude_metal_metal,
-                args.ball_stick_atom_scale, args.bond_radius, args.bond_color,
-                args.aa_samples, args.ao_samples, args.ao_brightness, args.direct_brightness,
-                args.direct_rescale, args.specular, args.elevation,
-            )
+            render(source, destination, image_label)
             print(f"Render Tachyon guardado: {destination}")
         except Exception as exc:
             print(f"ERROR al renderizar {source}: {exc}", file=sys.stderr)

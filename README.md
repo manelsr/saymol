@@ -25,6 +25,32 @@ fuente con `make -C tachyon-src/unix macosx-thr`. En Linux x86-64, compila con
 
 ## Uso
 
+### Visor interactivo
+
+Abre el visor con un entorno de Python que tenga Tkinter. Compruébalo con
+`python3 -m tkinter`. En macOS también puedes usar el Python de un entorno
+Conda con Tk instalado.
+
+```bash
+python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"
+python3 render_poscar_tachyon.py --viewer --model ball-stick
+```
+
+Sin `-i`, selecciona el archivo con **Abrir POSCAR…**. Arrastra con el botón
+izquierdo para girar alrededor del centro de la estructura. Los botones
+**XY**, **XZ** e **YZ** usan los planos cartesianos. **a\***, **b\*** y
+**c\*** miran perpendicularmente a las caras BC, CA y AB de la celda,
+respectivamente, también para celdas oblicuas.
+
+Pulsa **Renderizar PNG…** y elige una carpeta y un nombre de archivo. Tachyon
+usa la orientación que estaba seleccionada al pulsar el botón, incluidos los
+ángulos libres. La vista previa muestra los átomos y los enlaces del modelo
+seleccionado. El PNG añade iluminación, sombras y transparencia con el
+renderizador existente. Las opciones de CLI como `--model`, `--color`,
+`--pixels` y `--output-dir` también se pueden pasar con `--viewer`.
+
+### Render directo por terminal
+
 Indica la ruta del POSCAR. `space-filling` es el modelo predeterminado; elige
 `ball-stick` para mostrar esferas CPK y cilindros de enlace:
 

@@ -9,6 +9,7 @@ vista cenital XY o lateral y permite elegir entre espacio lleno y bolas-y-varill
 ## Archivos principales
 
 - `render_poscar_tachyon.py`: programa principal.
+- `poscar_viewer.py`: ventana Tkinter para elegir la orientación y guardar el PNG.
 - `AGENTS.md`: instrucciones de desarrollo que Codex debe leer antes de modificarlo.
 - `requirements.txt`: dependencias Python: ASE, NumPy y Pillow.
 - `README.md`: preparación y comandos de uso.
@@ -38,6 +39,16 @@ python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --eleva
 
 Los renders tienen fondo RGBA transparente y Tachyon aplica antialiasing por
 supersampling, luz direccional, sombras y ambient occlusion.
+
+## Visor interactivo
+
+- `python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"` abre el visor.
+- El visor necesita Tkinter y permite abrir otro POSCAR desde la ventana.
+- El arrastre orbita alrededor del centro de los átomos. Los botones XY, XZ,
+  YZ y las normales a*, b*, c* ajustan la orientación de la cámara.
+- La vista previa y el render comparten la geometría, los ejes de cámara y el
+  encuadre. El botón de render pasa la orientación actual a ambas pasadas de
+  Tachyon y permite elegir la ruta del PNG.
 
 ## Colores y radios
 
