@@ -46,9 +46,12 @@ supersampling, luz direccional, sombras y ambient occlusion.
 - El visor necesita Tkinter y permite abrir otro POSCAR desde la ventana.
 - El arrastre orbita alrededor del centro de los átomos. Los botones XY, XZ,
   YZ y las normales a*, b*, c* ajustan la orientación de la cámara.
+- El visor perfila las esferas. Los botones + y − y el desplazamiento ajustan
+  el zoom, y Restablecer vista recupera la orientación y el zoom iniciales.
+- El selector de elemento y Cambiar color… actualizan la paleta de la sesión.
 - La vista previa y el render comparten la geometría, los ejes de cámara y el
-  encuadre. El botón de render pasa la orientación actual a ambas pasadas de
-  Tachyon y permite elegir la ruta del PNG.
+  encuadre. El botón de render captura la orientación, el zoom y los colores
+  actuales y permite elegir la ruta del PNG.
 
 ## Colores y radios
 

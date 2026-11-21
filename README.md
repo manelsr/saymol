@@ -42,11 +42,18 @@ izquierdo para girar alrededor del centro de la estructura. Los botones
 **c\*** miran perpendicularmente a las caras BC, CA y AB de la celda,
 respectivamente, también para celdas oblicuas.
 
+Usa **+**, **−** o el desplazamiento del ratón o trackpad sobre la estructura
+para acercar o alejar el encuadre. **Restablecer vista** recupera la orientación
+con la que abriste el POSCAR y el zoom al 100 %. Para cambiar el color de una
+especie, selecciónala en **Elemento** y pulsa **Cambiar color…**. Los cambios de
+color se mantienen durante la sesión.
+
 Pulsa **Renderizar PNG…** y elige una carpeta y un nombre de archivo. Tachyon
-usa la orientación que estaba seleccionada al pulsar el botón, incluidos los
-ángulos libres. La vista previa muestra los átomos y los enlaces del modelo
-seleccionado. El PNG añade iluminación, sombras y transparencia con el
-renderizador existente. Las opciones de CLI como `--model`, `--color`,
+usa el ángulo, el zoom y los colores que tengas al pulsar el botón. El zoom
+puede recortar átomos en el borde del encuadre. Las esferas del visor llevan
+contornos para distinguir los átomos que se superponen. El PNG conserva la
+iluminación, las sombras y la transparencia de Tachyon. Las opciones de CLI
+como `--model`, `--color`,
 `--pixels` y `--output-dir` también se pueden pasar con `--viewer`.
 
 ### Render directo por terminal

@@ -6,11 +6,16 @@ import math
 import tkinter as tk
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
 import numpy as np
 
-from render_poscar_tachyon import CameraOrientation, camera_frame, elevation_orientation
+from render_poscar_tachyon import (
+    FALLBACK_COLOR, CameraOrientation, camera_frame, elevation_orientation, hex_rgb,
+)
+
+
+FRAME_SURROUND = "#e3e7ed"
 
 
 def plane_orientation(plane: str, cell: np.ndarray) -> CameraOrientation:
@@ -59,7 +64,8 @@ class PoscarViewer:
         self.initial_camera = initial_camera
         self.camera = initial_camera
         self.view_label = "Inicial"
-        self.colors = {symbol: rgb_hex(color) for symbol, color in colors.items()}
+        self.zoom = 1.0
+        self.colors = colors.copy()
         self.bond_color = rgb_hex(bond_color)
         self.load = load
         self.render = render
@@ -71,13 +77,23 @@ class PoscarViewer:
 
         root.title("Visor POSCAR")
         root.geometry("900x690")
-        root.minsize(630, 400)
+        root.minsize(790, 400)
         toolbar = ttk.Frame(root, padding=10)
         toolbar.pack(fill="x")
         ttk.Button(toolbar, text="Abrir POSCAR…", command=self.open_file).pack(side="left")
         self.render_button = ttk.Button(toolbar, text="Renderizar PNG…", command=self.save_render)
         self.render_button.pack(side="right")
         self.render_button.state(["disabled"])
+
+        ttk.Label(toolbar, text="Elemento").pack(side="left", padx=(18, 5))
+        self.element = ttk.Combobox(toolbar, width=4, state="disabled")
+        self.element.pack(side="left")
+        self.element.bind("<<ComboboxSelected>>", self.update_color_sample)
+        self.color_sample = tk.Frame(toolbar, width=16, height=16, background=rgb_hex(FALLBACK_COLOR))
+        self.color_sample.pack(side="left", padx=(7, 4))
+        self.color_button = ttk.Button(toolbar, text="Cambiar color…", command=self.choose_color)
+        self.color_button.pack(side="left")
+        self.color_button.state(["disabled"])
 
         views = ttk.Frame(root, padding=(10, 0, 10, 8))
         views.pack(fill="x")
@@ -86,6 +102,13 @@ class PoscarViewer:
             ttk.Button(
                 views, text=plane, width=4, command=lambda plane=plane: self.select_plane(plane)
             ).pack(side="left", padx=(0, 3))
+        ttk.Button(views, text="−", width=2, command=lambda: self.change_zoom(-1)).pack(
+            side="left", padx=(10, 2)
+        )
+        ttk.Button(views, text="+", width=2, command=lambda: self.change_zoom(1)).pack(side="left")
+        ttk.Button(views, text="Restablecer vista", command=self.reset_view).pack(
+            side="left", padx=(7, 0)
+        )
         self.current_view = ttk.Label(views)
         self.current_view.pack(side="right")
 
@@ -95,6 +118,10 @@ class PoscarViewer:
         self.canvas.bind("<ButtonPress-1>", self.press)
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.release)
+        self.canvas.bind("<MouseWheel>", self.wheel_zoom)
+        if root.tk.call("tk", "windowingsystem") == "x11":
+            self.canvas.bind("<Button-4>", lambda _event: self.change_zoom(1))
+            self.canvas.bind("<Button-5>", lambda _event: self.change_zoom(-1))
         self.status = tk.StringVar(value="Abre un POSCAR para empezar.")
         ttk.Label(root, textvariable=self.status, padding=(10, 8)).pack(fill="x")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -111,15 +138,51 @@ class PoscarViewer:
             messagebox.showerror("No se pudo abrir el POSCAR", str(exc), parent=self.root)
             return
         self.source, self.geometry = source, geometry
-        self.camera = self.initial_camera
-        self.view_label = "Inicial"
+        self.element.configure(state="readonly", values=sorted(set(geometry.symbols)))
+        self.element.current(0)
+        self.update_color_sample()
+        self.color_button.state(["!disabled"])
         self.status.set(
             f"{source.name}  ·  {len(geometry.symbols)} átomos  ·  {self.model}"
-            "  ·  Arrastra para girar"
+            "  ·  Arrastra para girar · Desplaza para ampliar o reducir"
         )
         if self.job is None:
             self.render_button.state(["!disabled"])
+        self.reset_view()
+
+    def update_color_sample(self, _event=None):
+        color = self.colors.get(self.element.get(), FALLBACK_COLOR)
+        self.color_sample.configure(background=rgb_hex(color))
+
+    def choose_color(self):
+        symbol = self.element.get()
+        if not symbol:
+            return
+        initial = rgb_hex(self.colors.get(symbol, FALLBACK_COLOR))
+        _, selected = colorchooser.askcolor(initial, parent=self.root, title=f"Color de {symbol}")
+        if selected:
+            self.colors[symbol] = hex_rgb(selected)
+            self.update_color_sample()
+            self.draw()
+
+    def reset_view(self):
+        self.camera = self.initial_camera
+        self.view_label = "Inicial"
+        self.zoom = 1.0
+        self.drag_origin = None
         self.draw()
+
+    def change_zoom(self, steps: float):
+        if self.geometry is None:
+            return
+        self.zoom = min(4.0, max(0.25, self.zoom * 1.2**steps))
+        self.draw()
+
+    def wheel_zoom(self, event):
+        if event.delta:
+            steps = event.delta / 120 if abs(event.delta) >= 120 else event.delta / 4
+            self.change_zoom(max(-4.0, min(4.0, steps)))
+        return "break"
 
     def select_plane(self, plane: str):
         if self.geometry is None:
@@ -153,8 +216,8 @@ class PoscarViewer:
         geometry = self.geometry
         if geometry is None:
             return
-        self.current_view.configure(text=f"Vista actual · {self.view_label}")
-        pivot, span = camera_frame(geometry, self.camera, orbit=True)
+        self.current_view.configure(text=f"{self.view_label} · {self.zoom:.0%}")
+        pivot, span = camera_frame(geometry, self.camera, orbit=True, frame_zoom=self.zoom)
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
         scale = min(max(1, width - 24) / span[0], max(1, height - 24) / span[1])
         basis = np.stack((self.camera.right, -self.camera.up, self.camera.view))
@@ -166,8 +229,14 @@ class PoscarViewer:
             return width / 2 + scale * point[0], height / 2 + scale * point[1]
 
         projected = project(geometry.xyz)
+        styles = {}
+        for symbol in set(geometry.symbols):
+            red, green, blue = self.colors.get(symbol, FALLBACK_COLOR)
+            brightness = (red * 299 + green * 587 + blue * 114) / 1000
+            outline = "#c4cbd5" if brightness < 85 else "#343b45"
+            styles[symbol] = (rgb_hex((red, green, blue)), outline)
         primitives = [
-            (point[2], False, point, radius, self.colors.get(symbol, "#8291a0"))
+            (point[2], False, point, radius, symbol)
             for point, radius, symbol in zip(projected, geometry.radii, geometry.symbols)
         ]
         for start, end, radius in geometry.bonds:
@@ -175,26 +244,39 @@ class PoscarViewer:
             # Short sections keep a tilted bond behind nearby foreground atoms.
             sections = np.linspace(*endpoints, 5)
             for a, b in zip(sections[:-1], sections[1:]):
-                primitives.append(((a[2] + b[2]) / 2, True, (a, b), radius, self.bond_color))
+                primitives.append(((a[2] + b[2]) / 2, True, (a, b), radius, None))
 
-        for _, is_bond, points, radius, color in sorted(primitives, key=lambda item: -item[0]):
+        for _, is_bond, points, radius, symbol in sorted(primitives, key=lambda item: -item[0]):
             pixels = scale * radius
             if is_bond:
                 start, end = points
                 self.canvas.create_line(
                     *screen(start), *screen(end), width=max(1, 2 * pixels),
-                    fill=color, capstyle="round",
+                    fill=self.bond_color, capstyle="round",
                 )
             else:
                 x, y = screen(points)
+                color, outline = styles[symbol]
                 self.canvas.create_oval(
-                    x - pixels, y - pixels, x + pixels, y + pixels, fill=color, outline=""
+                    x - pixels, y - pixels, x + pixels, y + pixels,
+                    fill=color, outline=outline, width=1,
                 )
+
+        # Cover the area outside the PNG framing, including cropped atoms at high zoom.
+        half_width, half_height = span * scale / 2
+        left, right = width / 2 - half_width, width / 2 + half_width
+        top, bottom = height / 2 - half_height, height / 2 + half_height
+        for area in (
+            (0, 0, left, height), (right, 0, width, height),
+            (left, 0, right, top), (left, bottom, right, height),
+        ):
+            self.canvas.create_rectangle(*area, fill=FRAME_SURROUND, width=0)
 
     def save_render(self):
         if self.source is None or self.job is not None:
             return
         source, geometry, camera = self.source, self.geometry, self.camera
+        zoom, colors = self.zoom, self.colors.copy()
         view_suffix = self.view_label.lower().replace("*", "_normal")
         model_suffix = "_ball-stick" if self.model == "ball-stick" else ""
         stem = f"{source.stem}{self.suffix}_{view_suffix}{model_suffix}"
@@ -214,7 +296,7 @@ class PoscarViewer:
         self.status.set(f"Renderizando {destination.name}…")
         self.job = self.executor.submit(
             self.render, source, destination, destination.stem,
-            orientation=camera, geometry=geometry,
+            orientation=camera, geometry=geometry, frame_zoom=zoom, colors=colors,
         )
         self.root.after(100, self.check_render, destination)
 

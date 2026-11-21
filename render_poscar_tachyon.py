@@ -36,6 +36,7 @@ DEFAULT_COLORS = {
     "S": "#E07676",
     "Ni": "#CD9351",
 }
+FALLBACK_COLOR = (130, 145, 160)
 
 # OVITO van der Waals radii in Angstrom.
 VDW_RADII = {"C": 1.70, "S": 1.80, "Ti": 2.00, "Ni": 1.63}
@@ -221,7 +222,7 @@ def scene_text(
         )
 
     texture_colors = {
-        symbol: color_map.get(symbol, (130, 145, 160))
+        symbol: color_map.get(symbol, FALLBACK_COLOR)
         for symbol in sorted(set(symbols))
     }
     if bond_instances:
@@ -349,7 +350,8 @@ def elevation_orientation(degrees: float) -> CameraOrientation:
 
 
 def camera_frame(
-    geometry: StructureGeometry, orientation: CameraOrientation, *, orbit: bool
+    geometry: StructureGeometry, orientation: CameraOrientation, *, orbit: bool,
+    frame_zoom: float = 1.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the target point and visible span along the raster axes."""
     basis = np.stack((orientation.right, orientation.up))
@@ -363,7 +365,7 @@ def camera_frame(
         pivot = geometry.xyz.mean(axis=0)
         center = basis @ pivot
         span = 2 * (np.maximum(center - lower, upper - center) + margin)
-        return pivot, span
+        return pivot, span / frame_zoom
 
     # Retain the CLI's in-plane cell footprint for the legacy elevation views.
     a, b = geometry.cell[:2]
@@ -372,7 +374,7 @@ def camera_frame(
     projected_cell = footprint @ basis.T
     lower = np.minimum(lower, projected_cell.min(axis=0)) - margin
     upper = np.maximum(upper, projected_cell.max(axis=0)) + margin
-    return ((lower + upper) * 0.5) @ basis, upper - lower
+    return ((lower + upper) * 0.5) @ basis, (upper - lower) / frame_zoom
 
 
 def render_structure(
@@ -399,6 +401,7 @@ def render_structure(
     *,
     orientation: CameraOrientation | None = None,
     geometry: StructureGeometry | None = None,
+    frame_zoom: float = 1.0,
 ) -> None:
     if destination.resolve() == source.resolve() or (
         destination.exists() and source.exists() and destination.samefile(source)
@@ -413,7 +416,7 @@ def render_structure(
         )
     orbit = orientation is not None
     camera = orientation if orbit else elevation_orientation(elevation_degrees)
-    target, (span_x, span_y) = camera_frame(geometry, camera, orbit=orbit)
+    target, (span_x, span_y) = camera_frame(geometry, camera, orbit=orbit, frame_zoom=frame_zoom)
     view_direction, up_direction = camera.view, camera.up
     padding = max(geometry.radii) + 0.55
     sphere_instances = list(zip(geometry.symbols, geometry.xyz, geometry.radii))
@@ -475,7 +478,7 @@ def render_structure(
         small_font = ImageFont.load_default(size=max(12, int(font_size * 0.68)))
 
     footer_y = art_height + footer_height // 2
-    margin_px = max(20, int(padding * scale * 0.5))
+    margin_px = max(20, int(padding * scale * 0.5 / frame_zoom))
     title = image_label
     title_box = draw.textbbox((0, 0), title, font=font)
     title_y = footer_y - (title_box[3] - title_box[1]) // 2 - title_box[1]
@@ -485,7 +488,7 @@ def render_structure(
     items = []
     for symbol in species:
         box = draw.textbbox((0, 0), symbol, font=small_font)
-        items.append((symbol, colors.get(symbol, (130, 145, 160)), box[2] - box[0], box[3] - box[1], box[1]))
+        items.append((symbol, colors.get(symbol, FALLBACK_COLOR), box[2] - box[0], box[3] - box[1], box[1]))
     dot = max(12, int(longest_edge * 0.008))
     gap, dot_gap = max(14, int(longest_edge * 0.012)), max(8, int(longest_edge * 0.006))
     legend_width = sum(dot + dot_gap + item[2] for item in items) + max(0, len(items) - 1) * gap
