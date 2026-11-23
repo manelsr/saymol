@@ -10,6 +10,7 @@ vista cenital XY o lateral y permite elegir entre espacio lleno y bolas-y-varill
 
 - `render_poscar_tachyon.py`: programa principal.
 - `poscar_viewer.py`: ventana Tkinter para elegir la orientación y guardar el PNG.
+- `poscar_icon.png`: icono predeterminado del visor, reemplazable con `--dock-icon`.
 - `AGENTS.md`: instrucciones de desarrollo que Codex debe leer antes de modificarlo.
 - `requirements.txt`: dependencias Python: ASE, NumPy y Pillow.
 - `README.md`: preparación y comandos de uso.
@@ -46,6 +47,9 @@ supersampling, luz direccional, sombras y ambient occlusion.
 - El visor necesita Tkinter y permite abrir otro POSCAR desde la ventana.
 - El arrastre orbita alrededor del centro de los átomos. Los botones XY, XZ,
   YZ y las normales a*, b*, c* ajustan la orientación de la cámara.
+- El indicador XYZ proyecta los ejes cartesianos con la misma orientación.
+  La casilla Mostrar celda unidad y la opción `--show-cell` incluyen las 12
+  aristas de la celda real del POSCAR en la vista previa y el render.
 - El visor perfila las esferas. Los botones + y − y el desplazamiento ajustan
   el zoom, y Restablecer vista recupera la orientación y el zoom iniciales.
 - El selector de elemento y Cambiar color… actualizan la paleta de la sesión.
@@ -84,8 +88,8 @@ Ball-stick reduce esos radios con `--ball-stick-atom-scale 0.42`; cilindros con
   sin enlaces mínimo-imagen hacia átomos no listados.
 - Los enlaces metal-metal se incluyen por defecto. `--exclude-metal-metal` los
   omite opcionalmente si la red resulta demasiado densa.
-- La pasada de máscara debe incluir tanto esferas como cilindros para mantener
-  los bordes antialiasados y el fondo transparente.
+- La pasada de máscara incluye esferas, enlaces y, si se activa, las aristas
+  de la celda para mantener los bordes antialiasados y el fondo transparente.
 - No cambiar la paleta CPK ni los valores de espacio lleno al ajustar ball-stick,
   salvo petición explícita; el modelo space-filling debe seguir siendo compatible.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import tkinter as tk
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -12,11 +13,14 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 import numpy as np
 
 from render_poscar_tachyon import (
-    FALLBACK_COLOR, CameraOrientation, camera_frame, elevation_orientation, hex_rgb, read_structure,
+    CELL_COLOR, FALLBACK_COLOR, CameraOrientation, camera_frame, elevation_orientation,
+    hex_rgb, read_structure, unit_cell_edges,
 )
 
 
 FRAME_SURROUND = "#e3e7ed"
+AXIS_COLORS = ("#b5293e", "#267647", "#235fba")
+DEFAULT_DOCK_ICON = Path(__file__).with_name("poscar_icon.png")
 PROGRESS_LABELS = {"color": "Color", "mask": "Máscara de transparencia", "save": "Guardando PNG…"}
 MODEL_NAMES = {"space-filling": "CPK (espacio lleno)", "ball-stick": "Bolas y varillas"}
 MODEL_KEYS = {label: model for model, label in MODEL_NAMES.items()}
@@ -60,7 +64,7 @@ def rgb_hex(color: tuple[int, int, int]) -> str:
 class PoscarViewer:
     def __init__(
         self, root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
-        *, bond_radius: float,
+        *, bond_radius: float, show_cell: bool = False,
     ):
         self.root = root
         self.output_dir = output_dir
@@ -74,6 +78,7 @@ class PoscarViewer:
         self.zoom = 1.0
         self.colors = colors.copy()
         self.bond_color = rgb_hex(bond_color)
+        self.show_cell = tk.BooleanVar(master=root, value=show_cell)
         self.load = load
         self.render = render
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -102,6 +107,9 @@ class PoscarViewer:
         self.color_button = ttk.Button(toolbar, text="Cambiar color…", command=self.choose_color)
         self.color_button.pack(side="left")
         self.color_button.state(["disabled"])
+        ttk.Checkbutton(
+            toolbar, text="Mostrar celda unidad", variable=self.show_cell, command=self.draw,
+        ).pack(side="right", padx=(0, 10))
 
         geometry_controls = ttk.Frame(root, padding=(10, 0, 10, 8))
         geometry_controls.pack(fill="x")
@@ -302,7 +310,10 @@ class PoscarViewer:
         if geometry is None:
             return
         self.current_view.configure(text=f"{self.view_label} · {self.zoom:.0%}")
-        pivot, span = camera_frame(geometry, self.camera, orbit=True, frame_zoom=self.zoom)
+        cell_edges = unit_cell_edges(geometry.cell) if self.show_cell.get() else []
+        pivot, span = camera_frame(
+            geometry, self.camera, orbit=True, frame_zoom=self.zoom, cell_edges=cell_edges,
+        )
         width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
         scale = min(max(1, width - 24) / span[0], max(1, height - 24) / span[1])
         basis = np.stack((self.camera.right, -self.camera.up, self.camera.view))
@@ -324,12 +335,13 @@ class PoscarViewer:
             (point[2], False, point, radius, symbol)
             for point, radius, symbol in zip(projected, geometry.radii, geometry.symbols)
         ]
-        for start, end, radius in geometry.bonds:
-            endpoints = project(np.stack((start, end)))
-            # Short sections keep a tilted bond behind nearby foreground atoms.
-            sections = np.linspace(*endpoints, 5)
-            for a, b in zip(sections[:-1], sections[1:]):
-                primitives.append(((a[2] + b[2]) / 2, True, (a, b), radius, None))
+        line_colors = {"bond": self.bond_color, "cell-edge": rgb_hex(CELL_COLOR)}
+        for cylinders, tag in ((geometry.bonds, "bond"), (cell_edges, "cell-edge")):
+            for start, end, radius in cylinders:
+                # Short sections let nearer atoms cover the appropriate part of a line.
+                sections = np.linspace(*project(np.stack((start, end))), 5)
+                for a, b in zip(sections[:-1], sections[1:]):
+                    primitives.append(((a[2] + b[2]) / 2, True, (a, b), radius, tag))
 
         for _, is_bond, points, radius, symbol in sorted(primitives, key=lambda item: -item[0]):
             pixels = scale * radius
@@ -337,7 +349,7 @@ class PoscarViewer:
                 start, end = points
                 self.canvas.create_line(
                     *screen(start), *screen(end), width=max(1, 2 * pixels),
-                    fill=self.bond_color, capstyle="round",
+                    fill=line_colors[symbol], capstyle="round", tags=(symbol,),
                 )
             else:
                 x, y = screen(points)
@@ -357,11 +369,46 @@ class PoscarViewer:
         ):
             self.canvas.create_rectangle(*area, fill=FRAME_SURROUND, width=0)
 
+        self.draw_axes(height, basis)
+
+    def draw_axes(self, height: int, basis: np.ndarray):
+        x, y = 57, height - 57
+        self.canvas.create_oval(
+            x - 47, y - 47, x + 47, y + 47, fill="#f2f4f7", outline="#cbd3dd", tags=("axes",),
+        )
+        aligned = None
+        for index in np.argsort(-basis[2]):
+            direction = basis[:2, index]
+            length = float(np.linalg.norm(direction))
+            label, color = "XYZ"[index], AXIS_COLORS[index]
+            if length < 0.17:
+                aligned = (label, color, basis[2, index] < 0)
+                continue
+            tip_x, tip_y = (x, y) + 32 * direction
+            self.canvas.create_line(
+                x, y, tip_x, tip_y, fill=color, width=2, arrow=tk.LAST,
+                arrowshape=(6, 8, 3), tags=("axes",),
+            )
+            text_x, text_y = (tip_x, tip_y) + 9 * direction / length
+            self.canvas.create_text(
+                text_x, text_y, text=label, fill=color, font=("TkDefaultFont", 10, "bold"), tags=("axes",),
+            )
+        if aligned is not None:
+            label, color, towards_viewer = aligned
+            self.canvas.create_text(
+                x, y, text="⊙" if towards_viewer else "⊗", fill=color,
+                font=("TkDefaultFont", 14, "bold"), tags=("axes",),
+            )
+            self.canvas.create_text(
+                x + 12, y + 12, text=label, fill=color, font=("TkDefaultFont", 10, "bold"), tags=("axes",),
+            )
+
     def save_render(self):
         if self.source is None or self.job is not None or not self.apply_geometry():
             return
         source, geometry, camera = self.source, self.geometry, self.camera
         model, zoom, colors = self.model, self.zoom, self.colors.copy()
+        show_cell = self.show_cell.get()
         view_suffix = self.view_label.lower().replace("*", "_normal")
         model_suffix = "_ball-stick" if model == "ball-stick" else ""
         stem = f"{source.stem}{self.suffix}_{view_suffix}{model_suffix}"
@@ -383,6 +430,7 @@ class PoscarViewer:
         self.job = self.executor.submit(
             self.render, source, destination, destination.stem,
             orientation=camera, geometry=geometry, model=model, frame_zoom=zoom, colors=colors,
+            show_cell=show_cell,
             progress=lambda phase, percent: updates.put((phase, percent)),
         )
         self.root.after(100, self.check_render, destination, updates)
@@ -414,16 +462,20 @@ class PoscarViewer:
 
 def run_viewer(
     source, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
-    *, bond_radius: float,
+    *, bond_radius: float, show_cell: bool = False, dock_icon: Path | None = None,
 ):
     try:
         root = tk.Tk()
     except tk.TclError as exc:
         print(f"No se pudo abrir la ventana del visor: {exc}")
         return 1
+    try:
+        root.iconphoto(True, tk.PhotoImage(master=root, file=str(dock_icon or DEFAULT_DOCK_ICON)))
+    except tk.TclError as exc:
+        print(f"No se pudo cargar el icono del visor: {exc}", file=sys.stderr)
     viewer = PoscarViewer(
         root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
-        bond_radius=bond_radius,
+        bond_radius=bond_radius, show_cell=show_cell,
     )
     if source is not None:
         viewer.open_source(source)

@@ -41,6 +41,10 @@ izquierdo para girar alrededor del centro de la estructura. Los botones
 **XY**, **XZ** e **YZ** usan los planos cartesianos. **a\***, **b\*** y
 **c\*** miran perpendicularmente a las caras BC, CA y AB de la celda,
 respectivamente, también para celdas oblicuas.
+El indicador XYZ de la esquina inferior izquierda gira con la vista. Un
+punto indica que el eje apunta hacia ti y una cruz que apunta hacia el fondo.
+Marca **Mostrar celda unidad** para dibujar las 12 aristas del POSCAR tanto
+en la vista previa como en el PNG, con la altura de vacío que tenga la celda.
 
 Usa **+**, **−** o el desplazamiento del ratón o trackpad sobre la estructura
 para acercar o alejar el encuadre. **Restablecer vista** recupera la orientación
@@ -67,6 +71,13 @@ La barra de estado muestra el porcentaje de cada pasada de Tachyon, primero
 el color y después la máscara de transparencia. A continuación indica que
 se está guardando el PNG.
 
+En macOS, el visor muestra su icono en el Dock mientras está abierto. Usa
+`--dock-icon` con un PNG si quieres mostrar tu propio logo.
+
+```bash
+python3 render_poscar_tachyon.py --viewer --dock-icon "/ruta/al/logo.png"
+```
+
 ### Render directo por terminal
 
 Indica la ruta del POSCAR. `space-filling` es el modelo predeterminado; elige
@@ -86,3 +97,6 @@ son `--ball-stick-atom-scale 0.42` y `--bond-radius 0.095` Å. Todos los enlaces
 incluidos los metal-metal, se muestran por defecto; `--exclude-metal-metal` permite
 ocultarlos si la red queda demasiado densa. Consulta `python3 render_poscar_tachyon.py --help`
 para ver todas las opciones.
+
+Añade `--show-cell` para incluir la celda unidad en el PNG o abrir el visor con
+la casilla activada.

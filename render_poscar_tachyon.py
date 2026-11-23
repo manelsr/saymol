@@ -20,9 +20,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +40,7 @@ DEFAULT_COLORS = {
     "Ni": "#CD9351",
 }
 FALLBACK_COLOR = (130, 145, 160)
+CELL_COLOR = (76, 96, 116)
 
 # OVITO van der Waals radii in Angstrom.
 VDW_RADII = {"C": 1.70, "S": 1.80, "Ti": 2.00, "Ni": 1.63}
@@ -54,6 +56,7 @@ TRANSITION_METALS = {
 }
 TACHYON_PROGRESS = re.compile(r"Rendering Progress:\s+(\d{1,3})% complete")
 RenderProgress = Callable[[str, int | None], None]
+Cylinder = tuple[np.ndarray, np.ndarray, float]
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,7 @@ class StructureGeometry:
     cell: np.ndarray
     symbols: list[str]
     radii: np.ndarray
-    bonds: list[tuple[np.ndarray, np.ndarray, float]]
+    bonds: list[Cylinder]
 
 
 def hex_rgb(value: str) -> tuple[int, int, int]:
@@ -157,10 +160,50 @@ def find_bonds(
     return bonds
 
 
+def unit_cell_edges(cell: np.ndarray) -> list[Cylinder]:
+    """Return each of the twelve edges of the POSCAR cell once."""
+    radius = 0.003 * float(np.linalg.norm(cell, axis=1).min())
+    edges = []
+    for corner in product((0, 1), repeat=3):
+        start = np.array(corner) @ cell
+        for axis, vector in enumerate(cell):
+            if corner[axis] == 0:
+                edges.append((start, start + vector, radius))
+    return edges
+
+
+def cylinder_text(start: np.ndarray, end: np.ndarray, radius: float, material: str) -> list[str]:
+    axis = end - start
+    axis_length = float(np.linalg.norm(axis))
+    if axis_length <= 1e-8:
+        return []
+    normal = axis / axis_length
+    lines = [
+        "  FCYLINDER",
+        f"    BASE {start[0]:.10f} {start[1]:.10f} {start[2]:.10f}",
+        f"    APEX {end[0]:.10f} {end[1]:.10f} {end[2]:.10f}",
+        f"    RAD {radius:.10f}",
+        f"    {material}",
+    ]
+    # Tachyon's finite cylinders are open shells; close them with disks.
+    for center in (start, end):
+        lines.extend(
+            [
+                "  RING",
+                f"    CENTER {center[0]:.10f} {center[1]:.10f} {center[2]:.10f}",
+                f"    NORMAL {normal[0]:.10f} {normal[1]:.10f} {normal[2]:.10f}",
+                "    INNER 0.0",
+                f"    OUTER {radius:.10f}",
+                f"    {material}",
+            ]
+        )
+    return lines
+
+
 def scene_text(
     symbols: list[str],
     sphere_instances: list[tuple[str, np.ndarray, float]],
-    bond_instances: list[tuple[np.ndarray, np.ndarray, float]],
+    bond_instances: list[Cylinder],
     color_map: dict[str, tuple[int, int, int]],
     bond_color: tuple[int, int, int],
     model: str,
@@ -177,6 +220,8 @@ def scene_text(
     direct_rescale: float,
     specular_amount: float,
     mask_only: bool = False,
+    *,
+    cell_edges: Sequence[Cylinder] = (),
 ) -> str:
     lines = [
         "BEGIN_SCENE",
@@ -231,10 +276,12 @@ def scene_text(
     }
     if bond_instances:
         texture_colors["BondMaterial"] = bond_color
+    if cell_edges:
+        texture_colors["CellMaterial"] = CELL_COLOR
     for symbol, element_color in texture_colors.items():
         rgb = (255, 255, 255) if mask_only else element_color
         normalized = [channel / 255.0 for channel in rgb]
-        if mask_only:
+        if mask_only or symbol == "CellMaterial":
             ambient, diffuse, specular = 1.0, 0.0, 0.0
         elif model == "ball-stick":
             ambient, specular = 0.40, specular_amount
@@ -260,35 +307,9 @@ def scene_text(
                 f"    {symbol}",
             ]
         )
-    for start, end, bond_radius in bond_instances:
-        axis = end - start
-        axis_length = float(np.linalg.norm(axis))
-        if axis_length <= 1e-8:
-            continue
-        normal = axis / axis_length
-        lines.extend(
-            [
-                "  FCYLINDER",
-                f"    BASE {start[0]:.10f} {start[1]:.10f} {start[2]:.10f}",
-                f"    APEX {end[0]:.10f} {end[1]:.10f} {end[2]:.10f}",
-                f"    RAD {bond_radius:.10f}",
-                "    BondMaterial",
-            ]
-        )
-        # Tachyon's finite cylinders are open-ended shells; add tiny disks at
-        # both ends. They sit inside the atom balls, closing pinholes in a
-        # side-on view without making visible caps.
-        for center in (start, end):
-            lines.extend(
-                [
-                    "  RING",
-                    f"    CENTER {center[0]:.10f} {center[1]:.10f} {center[2]:.10f}",
-                    f"    NORMAL {normal[0]:.10f} {normal[1]:.10f} {normal[2]:.10f}",
-                    "    INNER 0.0",
-                    f"    OUTER {bond_radius:.10f}",
-                    "    BondMaterial",
-                ]
-            )
+    for cylinders, material in ((bond_instances, "BondMaterial"), (cell_edges, "CellMaterial")):
+        for start, end, radius in cylinders:
+            lines.extend(cylinder_text(start, end, radius, material))
     lines.append("END_SCENE")
     return "\n".join(lines) + "\n"
 
@@ -382,7 +403,7 @@ def elevation_orientation(degrees: float) -> CameraOrientation:
 
 def camera_frame(
     geometry: StructureGeometry, orientation: CameraOrientation, *, orbit: bool,
-    frame_zoom: float = 1.0,
+    frame_zoom: float = 1.0, cell_edges: Sequence[Cylinder] = (),
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the target point and visible span along the raster axes."""
     basis = np.stack((orientation.right, orientation.up))
@@ -392,29 +413,34 @@ def camera_frame(
     upper = np.max(projected + radii, axis=0)
     margin = 0.55
 
+    cylinders = [*geometry.bonds, *cell_edges] if orbit else cell_edges
+    if cylinders:
+        starts, ends, cylinder_radii = zip(*cylinders)
+        starts, ends = np.stack(starts), np.stack(ends)
+        axes = ends - starts
+        axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+        radial_span = np.sqrt(np.clip(1 - (axes @ basis.T)**2, 0, 1))
+        radial_span *= np.asarray(cylinder_radii)[:, None]
+        projected_starts, projected_ends = starts @ basis.T, ends @ basis.T
+        lower = np.minimum(lower, (np.minimum(projected_starts, projected_ends) - radial_span).min(axis=0))
+        upper = np.maximum(upper, (np.maximum(projected_starts, projected_ends) + radial_span).max(axis=0))
+
     if orbit:
-        if geometry.bonds:
-            starts, ends, bond_radii = zip(*geometry.bonds)
-            starts, ends = np.stack(starts), np.stack(ends)
-            axes = ends - starts
-            axes /= np.linalg.norm(axes, axis=1, keepdims=True)
-            radial_span = np.sqrt(np.clip(1 - (axes @ basis.T)**2, 0, 1))
-            radial_span *= np.asarray(bond_radii)[:, None]
-            projected_starts, projected_ends = starts @ basis.T, ends @ basis.T
-            lower = np.minimum(lower, (np.minimum(projected_starts, projected_ends) - radial_span).min(axis=0))
-            upper = np.maximum(upper, (np.maximum(projected_starts, projected_ends) + radial_span).max(axis=0))
         pivot = geometry.xyz.mean(axis=0)
         center = basis @ pivot
         span = 2 * (np.maximum(center - lower, upper - center) + margin)
         return pivot, span / frame_zoom
 
     # Retain the CLI's in-plane cell footprint for the legacy elevation views.
-    a, b = geometry.cell[:2]
-    footprint = np.array([np.zeros(3), a, b, a + b])
-    footprint[:, 2] = geometry.xyz[:, 2].mean()
-    projected_cell = footprint @ basis.T
-    lower = np.minimum(lower, projected_cell.min(axis=0)) - margin
-    upper = np.maximum(upper, projected_cell.max(axis=0)) + margin
+    if not cell_edges:
+        a, b = geometry.cell[:2]
+        footprint = np.array([np.zeros(3), a, b, a + b])
+        footprint[:, 2] = geometry.xyz[:, 2].mean()
+        projected_cell = footprint @ basis.T
+        lower = np.minimum(lower, projected_cell.min(axis=0))
+        upper = np.maximum(upper, projected_cell.max(axis=0))
+    lower -= margin
+    upper += margin
     return ((lower + upper) * 0.5) @ basis, (upper - lower) / frame_zoom
 
 
@@ -444,6 +470,7 @@ def render_structure(
     geometry: StructureGeometry | None = None,
     frame_zoom: float = 1.0,
     progress: RenderProgress | None = None,
+    show_cell: bool = False,
 ) -> None:
     if destination.resolve() == source.resolve() or (
         destination.exists() and source.exists() and destination.samefile(source)
@@ -458,7 +485,10 @@ def render_structure(
         )
     orbit = orientation is not None
     camera = orientation if orbit else elevation_orientation(elevation_degrees)
-    target, (span_x, span_y) = camera_frame(geometry, camera, orbit=orbit, frame_zoom=frame_zoom)
+    cell_edges = unit_cell_edges(geometry.cell) if show_cell else []
+    target, (span_x, span_y) = camera_frame(
+        geometry, camera, orbit=orbit, frame_zoom=frame_zoom, cell_edges=cell_edges,
+    )
     view_direction, up_direction = camera.view, camera.up
     padding = max(geometry.radii) + 0.55
     sphere_instances = list(zip(geometry.symbols, geometry.xyz, geometry.radii))
@@ -471,6 +501,12 @@ def render_structure(
         depth = float(np.max(np.abs((geometry.xyz - target) @ view_direction))) + padding
     else:
         depth = float(np.ptp(geometry.xyz[:, 2]))
+    if cell_edges:
+        depth = max(
+            depth,
+            max(abs((point - target) @ view_direction) + radius
+                for start, end, radius in cell_edges for point in (start, end)),
+        )
     camera_distance = max(30.0, depth + max(span_x, span_y) * 3.0)
     camera_center = target - view_direction * camera_distance
 
@@ -478,11 +514,12 @@ def render_structure(
         geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
         width, art_height, zoom, camera_center, view_direction, up_direction,
         aa_samples, ao_samples, ao_brightness, direct_brightness, direct_rescale, specular_amount,
+        cell_edges=cell_edges,
     )
     mask_scene = scene_text(
         geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
         width, art_height, zoom, camera_center, view_direction, up_direction,
-        aa_samples, 0, 1.0, 0.0, 0.0, 0.0, mask_only=True,
+        aa_samples, 0, 1.0, 0.0, 0.0, 0.0, mask_only=True, cell_edges=cell_edges,
     )
 
     with tempfile.TemporaryDirectory(prefix="tachyon_render_") as temp_name:
@@ -556,6 +593,8 @@ def main() -> int:
     )
     parser.add_argument("-i", "--input", action="append", type=Path, help="POSCAR; se puede repetir")
     parser.add_argument("--viewer", action="store_true", help="abre el visor interactivo")
+    parser.add_argument("--show-cell", action="store_true", help="muestra la celda unidad")
+    parser.add_argument("--dock-icon", type=Path, metavar="PNG", help="icono personalizado del visor")
     parser.add_argument("-o", "--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--tachyon-bin", type=Path, help="ruta al ejecutable Tachyon")
     parser.add_argument("--pixels", type=int, default=3600, help="lado más largo (default 3600)")
@@ -620,7 +659,7 @@ def main() -> int:
         bond_color=args.bond_color, aa_samples=args.aa_samples, ao_samples=args.ao_samples,
         ao_brightness=args.ao_brightness, direct_brightness=args.direct_brightness,
         direct_rescale=args.direct_rescale, specular_amount=args.specular,
-        elevation_degrees=args.elevation, **geometry_options,
+        elevation_degrees=args.elevation, show_cell=args.show_cell, **geometry_options,
     )
     if args.viewer:
         if args.input and len(args.input) > 1:
@@ -633,6 +672,7 @@ def main() -> int:
             args.input[0] if args.input else None, args.output_dir, args.model, args.suffix,
             elevation_orientation(args.elevation), colors, args.bond_color,
             partial(load_geometry, **geometry_options), render, bond_radius=args.bond_radius,
+            show_cell=args.show_cell, dock_icon=args.dock_icon,
         )
 
     inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]
