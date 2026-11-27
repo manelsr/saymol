@@ -38,12 +38,18 @@ DEFAULT_COLORS = {
     "Ti": "#8E98BF",
     "S": "#E07676",
     "Ni": "#CD9351",
+    "O": "#DD3B3B",
+    "H": "#F0F1F3",
+    "Pt": "#A8B3BF",
 }
 FALLBACK_COLOR = (130, 145, 160)
 CELL_COLOR = (76, 96, 116)
 
-# OVITO van der Waals radii in Angstrom.
-VDW_RADII = {"C": 1.70, "S": 1.80, "Ti": 2.00, "Ni": 1.63}
+# Van der Waals radii in Angstrom (OVITO defaults, ASE for H, O and Pt).
+VDW_RADII = {
+    "C": 1.70, "S": 1.80, "Ti": 2.00, "Ni": 1.63,
+    "H": 1.20, "O": 1.52, "Pt": 1.75,
+}
 # Match the relative visual sizes in the supplied Tachyon/OVITO reference.
 DISPLAY_FACTORS = {"C": 0.65, "S": 0.80, "Ti": 1.00, "Ni": 1.03}
 DEFAULT_BALL_SCALE = 0.65

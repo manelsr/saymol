@@ -70,8 +70,12 @@ Paleta CPK predeterminada, en hexadecimal:
 - Ti `#8E98BF`
 - S `#E07676`
 - Ni `#CD9351`
+- O `#DD3B3B`
+- H `#F0F1F3`
+- Pt `#A8B3BF`
 
-Radios VdW en Å: C 1.70, S 1.80, Ti 2.00, Ni 1.63. Para space-filling se aplican
+Radios VdW en Å: C 1.70, S 1.80, Ti 2.00, Ni 1.63, H 1.20, O 1.52 y Pt 1.75.
+Para space-filling se aplican
 los factores visuales C 0.65, S 0.80, Ti 1.00, Ni 1.03 y `--ball-scale` 0.65.
 Ball-stick reduce esos radios con `--ball-stick-atom-scale 0.42`; cilindros con
 `--bond-radius 0.095 Å`, color neutro `#7C8490` por defecto.
