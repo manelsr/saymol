@@ -20,9 +20,9 @@ from ase.data import atomic_numbers
 from PIL import Image, ImageTk
 
 from render_poscar_tachyon import (
-    CELL_COLOR, FALLBACK_COLOR, LIGHTING_PRESETS, QUALITY_PRESETS, Camera, CameraOrientation,
+    CELL_COLOR, FALLBACK_COLOR, LIGHTING_PRESETS, QUALITY_PRESETS, UNIT_REPEAT, Camera, CameraOrientation,
     DirectionalLight, Lighting, camera_frame, elevation_orientation, hex_rgb, original_lighting,
-    raster_frame, read_structure, unit_cell_edges,
+    raster_frame, read_structure, repeat_suffix, unit_cell_edges, validate_repeat,
 )
 
 
@@ -178,12 +178,14 @@ def render_batch(sources, destination, cameras, load, render, appearance, settin
     total = len(sources) * len(cameras)
     written = []
     source_stems = [source.stem for source in sources]
+    repeats = repeat_suffix(geometry_options.get("repetitions", UNIT_REPEAT))
+    model_suffix = "_ball-stick" if model == "ball-stick" else ""
     for index, (source, geometry) in enumerate(zip(sources, geometries)):
         source_label = source.stem
         if source_stems.count(source_label) > 1:
             source_label = f"{source.parent.name}_{source_label}"
         for name, camera in cameras.items():
-            stem = file_label(f"{source_label}{suffix}_{name}" + ("_ball-stick" if model == "ball-stick" else ""))
+            stem = file_label(f"{source_label}{suffix}_{name}{repeats}{model_suffix}")
             counter = 1
             while True:
                 disambiguator = f"_{counter}" if counter > 1 else ""
@@ -210,7 +212,7 @@ class PoscarViewer:
     def __init__(
         self, root, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
         *, bond_radius, pixels, aa_samples, ao_samples, original_light_options,
-        show_cell=False, radius_defaults=None,
+        show_cell=False, radius_defaults=None, repetitions=UNIT_REPEAT,
     ):
         self.root, self.output_dir, self.model, self.suffix = root, output_dir, model, suffix
         self.initial_camera = Camera(initial_camera)
@@ -222,6 +224,8 @@ class PoscarViewer:
         self.sphere_scales = dict.fromkeys(MODEL_NAMES, 1.0)
         self.radii = {key: {} for key in MODEL_NAMES}
         self.radius_defaults = dict(radius_defaults or {})
+        self.repetitions = validate_repeat(repetitions)
+        self.drop_enabled = False
         self.radius_fields = {}
         self.bond_radius, self.bond_color = bond_radius, rgb_hex(bond_color)
         self.original_light_options = original_light_options
@@ -275,6 +279,7 @@ class PoscarViewer:
         self.button(presets, "Cargar preset…", self.load_preset).pack(side="left")
         self.button(presets, "Guardar preset…", self.save_preset).pack(side="left", padx=5)
         self.build_cameras(self.section(controls, "Cámaras", opened=True))
+        self.build_cell(self.section(controls, "Celda", opened=True))
         self.build_lighting(self.section(controls, "Iluminación"))
         self.build_atoms(self.section(controls, "Átomos", opened=True))
         self.build_export(self.section(controls, "Exportación"), self.frame_settings)
@@ -305,6 +310,31 @@ class PoscarViewer:
         self.refresh_lights()
         self.set_render_buttons()
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def enable_drop(self):
+        try:
+            from tkinterdnd2 import COPY, DND_FILES, REFUSE_DROP, TkinterDnD
+            require = getattr(TkinterDnD, "require", None) or TkinterDnD._require
+            require(self.root)
+
+            def drop(event):
+                try:
+                    paths = self.root.tk.splitlist(event.data)
+                except tk.TclError:
+                    return REFUSE_DROP
+                if len(paths) != 1:
+                    self.status.set("Arrastra un archivo POSCAR o CONTCAR cada vez.")
+                    return REFUSE_DROP
+                self.root.after_idle(lambda: self.act(lambda: self.open_source(Path(paths[0]))))
+                return COPY
+
+            self.canvas.drop_target_register(DND_FILES)
+            self.canvas.dnd_bind("<<Drop>>", drop)
+        except (ImportError, RuntimeError, tk.TclError) as exc:
+            print(f"Arrastrar archivos no disponible: {exc}", file=sys.stderr)
+            return
+        self.drop_enabled = True
+        self.draw()
 
     def act(self, callback):
         try:
@@ -705,11 +735,27 @@ class PoscarViewer:
                 row=row, column=3, sticky="w", padx=3,
             )
 
+    def build_cell(self, panel):
+        row = ttk.Frame(panel)
+        row.pack(fill="x")
+        self.repeat_fields = []
+        for axis, copies in zip("ABC", self.repetitions):
+            ttk.Label(row, text=axis).pack(side="left")
+            value = tk.StringVar(value=str(copies))
+            entry = ttk.Spinbox(row, from_=1, to=float("inf"), increment=1, width=4, textvariable=value)
+            entry.pack(side="left", padx=(3, 8))
+            entry.bind("<Return>", lambda _: self.act(self.apply_appearance))
+            self.repeat_fields.append(value)
+        self.button(row, "Aplicar", self.apply_appearance).pack(side="left")
+        ttk.Checkbutton(panel, text="Mostrar contorno de celda", variable=self.show_cell, command=self.draw).pack(anchor="w")
+
     def geometry_options(self):
         return dict(model=self.model, sphere_scale=self.sphere_scales[self.model], bond_radius=self.bond_radius,
-                    radius_overrides=self.radii[self.model].copy(), **self.radius_defaults)
+                    radius_overrides=self.radii[self.model].copy(), repetitions=self.repetitions, **self.radius_defaults)
 
     def apply_appearance(self, *, new_model=None, reset=None, redraw=True):
+        repetitions = validate_repeat(tuple(integer(field.get(), f"Réplicas en {axis}", 1, math.inf)
+                                            for field, axis in zip(self.repeat_fields, "ABC")))
         model = new_model if new_model is not None else self.model
         scales = self.sphere_scales.copy()
         radii = {key: values.copy() for key, values in self.radii.items()}
@@ -721,10 +767,13 @@ class PoscarViewer:
                 radii[self.model][symbol] = positive(field.get(), f"El radio de {symbol}") / scales[self.model]
         if reset is not None:
             radii[self.model].pop(reset, None)
-        changed = (model, scales, radii, bond) != (self.model, self.sphere_scales, self.radii, self.bond_radius)
+        changed = (model, scales, radii, bond, repetitions) != (
+            self.model, self.sphere_scales, self.radii, self.bond_radius, self.repetitions,
+        )
         if changed and self.atoms is not None:
             self.geometry = self.load(self.atoms, model=model, sphere_scale=scales[model], bond_radius=bond,
-                                      radius_overrides=radii[model], **self.radius_defaults)
+                                      radius_overrides=radii[model], repetitions=repetitions, **self.radius_defaults)
+        self.repetitions = repetitions
         self.model, self.sphere_scales, self.radii, self.bond_radius = model, scales, radii, bond
         if changed or reset is not None:
             self.refresh_atoms()
@@ -785,9 +834,6 @@ class PoscarViewer:
         ttk.Entry(fields, textvariable=self.title_input, width=20).grid(row=4, column=1, columnspan=2, sticky="ew", padx=5)
         ttk.Checkbutton(fields, text="Leyenda de elementos", variable=self.legend_on).grid(
             row=5, column=0, columnspan=2, sticky="w",
-        )
-        ttk.Checkbutton(fields, text="Mostrar celda unidad", variable=self.show_cell, command=self.draw).grid(
-            row=6, column=0, columnspan=2, sticky="w",
         )
 
         advanced = self.section(panel, "Avanzado")
@@ -892,7 +938,8 @@ class PoscarViewer:
 
     def show_structure_status(self):
         if self.source is not None and self.job is None:
-            self.status.set(f"{self.source.name}  ·  {len(self.geometry.symbols)} átomos  ·  {MODEL_NAMES[self.model]}")
+            copies = " × ".join(map(str, self.repetitions))
+            self.status.set(f"{self.source.name}  ·  {len(self.geometry.symbols)} átomos  ·  {copies}  ·  {MODEL_NAMES[self.model]}")
 
     def set_render_buttons(self):
         for button in (self.preview_button, self.render_button):
@@ -903,6 +950,11 @@ class PoscarViewer:
         self.canvas.delete("all")
         geometry = self.geometry
         if geometry is None:
+            hint = "Arrastra aquí un POSCAR o CONTCAR" if self.drop_enabled else "Abre un POSCAR o CONTCAR"
+            self.canvas.create_text(
+                self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2, text=hint, fill="#495562",
+                font=("TkDefaultFont", 14),
+            )
             return
         try:
             settings = self.export_settings()
@@ -1034,7 +1086,7 @@ class PoscarViewer:
         model_suffix = "_ball-stick" if self.model == "ball-stick" else ""
         view = (self.view_label or "inicial").lower().replace("*", "_normal")
         camera_label = view if self.active_camera == "Inicial" else self.active_camera
-        stem = file_label(f"{source.stem}{self.suffix}_{camera_label}{model_suffix}")
+        stem = file_label(f"{source.stem}{self.suffix}_{camera_label}{repeat_suffix(self.repetitions)}{model_suffix}")
         selected = filedialog.asksaveasfilename(
             parent=self.root, title="Guardar render", initialdir=self.initial_directory(),
             initialfile=f"{stem}.png", defaultextension=".png", filetypes=[("PNG", "*.png")],
@@ -1199,6 +1251,7 @@ class PoscarViewer:
             "scales": self.sphere_scales,
             "radii": self.radii,
             "radius_defaults": self.radius_defaults,
+            "repetitions": self.repetitions,
             "bond_radius": self.bond_radius,
         }
         destination = Path(path)
@@ -1275,6 +1328,7 @@ class PoscarViewer:
             for key in MODEL_NAMES
         }
         bond = positive(data["bond_radius"], "Radio de enlace")
+        repetitions = validate_repeat(data.get("repetitions", UNIT_REPEAT))
         defaults = table(data.get("radius_defaults", {}), "Radios de partida")
         radius_defaults = dict(self.radius_defaults)
         if "ball_scale" in defaults:
@@ -1283,10 +1337,13 @@ class PoscarViewer:
             radius_defaults["ball_stick_atom_scale"] = positive(defaults["ball_stick_atom_scale"], "Escala inicial de bolas")
         if self.atoms is not None:
             self.geometry = self.load(self.atoms, model=model, sphere_scale=scales[model], bond_radius=bond,
-                                      radius_overrides=radii[model], **radius_defaults)
+                                      radius_overrides=radii[model], repetitions=repetitions, **radius_defaults)
 
         self.cameras, self.lighting, self.light_name = cameras, lighting, name
         self.radius_defaults = radius_defaults
+        self.repetitions = repetitions
+        for field, value in zip(self.repeat_fields, repetitions):
+            field.set(str(value))
         self.original_light_options = original
         self.colors, self.model, self.sphere_scales, self.radii, self.bond_radius = colors, model, scales, radii, bond
         self.refresh_atoms()
@@ -1301,7 +1358,7 @@ class PoscarViewer:
 def run_viewer(
     source, output_dir, model, suffix, initial_camera, colors, bond_color, load, render,
     *, bond_radius, pixels, aa_samples, ao_samples, original_light_options,
-    show_cell=False, dock_icon=None, radius_defaults=None,
+    show_cell=False, dock_icon=None, radius_defaults=None, repetitions=UNIT_REPEAT,
 ):
     try:
         root = tk.Tk(baseName="SayMOL!", className="SayMOL!")
@@ -1317,7 +1374,9 @@ def run_viewer(
         bond_radius=bond_radius, show_cell=show_cell, pixels=pixels,
         aa_samples=aa_samples, ao_samples=ao_samples, original_light_options=original_light_options,
         radius_defaults=radius_defaults,
+        repetitions=repetitions,
     )
+    viewer.enable_drop()
     if source is not None:
         viewer.act(lambda: viewer.open_source(source))
     root.mainloop()

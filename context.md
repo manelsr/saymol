@@ -12,7 +12,8 @@ vista cenital XY o lateral y permite elegir entre espacio lleno y bolas-y-varill
 - `poscar_viewer.py`: ventana Tkinter para elegir la orientación y guardar el PNG.
 - `poscar_icon.png`: icono predeterminado del visor, reemplazable con `--dock-icon`.
 - `AGENTS.md`: instrucciones de desarrollo que Codex debe leer antes de modificarlo.
-- `requirements.txt`: dependencias Python: ASE, NumPy y Pillow.
+- `requirements.txt`: dependencias Python, incluido `tkinterdnd2` para
+  arrastrar archivos al visor.
 - `README.md`: preparación y comandos de uso.
 - `PROMPT_PARA_AGENTE.md`: plantilla de prompt para solicitar renders a un agente.
 - `PROMPT_CODEX_DESARROLLO.md`: prompt reutilizable para pedir cambios de código a Codex.
@@ -37,6 +38,7 @@ python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --eleva
 - `--suffix _top` y `--suffix _side` añaden etiquetas al nombre del PNG.
 - `--color C=#5077b5` sobrescribe el color C solo para esa ejecución.
 - `--output-dir` cambia la carpeta de salida.
+- `--repeat A B C` genera una réplica visual en los tres vectores de red.
 
 Los renders tienen fondo RGBA transparente y Tachyon aplica antialiasing por
 supersampling, luz direccional, sombras y ambient occlusion.
@@ -46,21 +48,23 @@ supersampling, luz direccional, sombras y ambient occlusion.
 - `python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"` abre el visor
   Tkinter. En macOS se inicia con el nombre de aplicación SayMOL! y permite
   sustituir el icono con `--dock-icon`.
+  Se puede abrir un archivo arrastrándolo al área de la estructura.
 - El visor ortográfico y Tachyon usan la misma geometría. `load_geometry` calcula
   radios de partida por modelo, sustituye los de los elementos personalizados
   y aplica la escala global una vez. La edición en Å del visor introduce el
   radio efectivo y guarda su equivalente antes de escalar.
 - Las cámaras guardan orientación, zoom, centro de giro XYZ y desplazamiento
   H/V. El visor conserva las cámaras por POSCAR durante la sesión. La casilla
-  **Mostrar celda unidad** incluye las 12 aristas de la celda tanto en el
-  visor como en el render.
+  **Mostrar contorno de celda** incluye las 12 aristas exteriores tanto en
+  el visor como en el render. El panel **Celda** permite elegir las réplicas
+  A × B × C, compartidas por el visor, la vista previa y el lote.
 - Los presets de iluminación Actual, Suave, Contraste y Uniforme usan Tachyon.
   La vista **Actual** conserva la dirección y los ajustes de la CLI anterior.
   Las luces añadidas o editadas indican color, intensidad, ángulos respecto
   a la cámara y estado de activación. La vista previa rápida usa el mismo
   motor en un hilo de trabajo con resolución y muestras reducidas.
 - Los presets de escena son archivos JSON versionados que guardan cámaras,
-  iluminación, modelo, colores, escalas y radios de átomos y enlaces.
+  iluminación, modelo, colores, réplicas, escalas y radios de átomos y enlaces.
 - La exportación separa resolución y muestras de calidad. Permite fondo sólido
   o transparente (predeterminado), margen, título y leyenda. El proceso
   informa del color, la máscara y el guardado. El lote combina todos los POSCAR
@@ -91,14 +95,15 @@ Ball-stick reduce esos radios con `--ball-stick-atom-scale 0.42`; cilindros con
 
 ## Reglas geométricas importantes
 
-- Se deben renderizar exactamente los átomos cuyas coordenadas aparecen en el
-  archivo; no añadir réplicas periódicas de la celda.
+- Por defecto se renderizan los átomos del archivo. Si se piden réplicas, se
+  trasladan copias de esos átomos por múltiplos de los vectores de red y se
+  amplía la celda visual. El POSCAR se conserva sin cambios.
 - Las coordenadas fraccionarias se conservan como están (`wrap=False`). Algunos
   archivos pueden tener coordenadas fuera del intervalo [0, 1); no envolverlas,
   pues eso las superpone y hace parecer que faltan o se repiten átomos.
 - Ball-stick detecta pares dentro de la celda mediante radios covalentes de ASE y
   el factor `--bond-factor` (predeterminado 1.2). Conecta coordenadas directas,
-  sin enlaces mínimo-imagen hacia átomos no listados.
+  entre átomos presentes en la escena, incluidas las réplicas explícitas.
 - Los enlaces metal-metal se incluyen por defecto. `--exclude-metal-metal` los
   omite opcionalmente si la red resulta demasiado densa.
 - La pasada de máscara incluye esferas, enlaces y, si se activa, las aristas

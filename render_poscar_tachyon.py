@@ -26,13 +26,15 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import product
+from operator import index
 from pathlib import Path
 
 import numpy as np
 from ase import Atoms
-from ase.data import atomic_numbers, covalent_radii
+from ase.data import covalent_radii
 from ase.io import read
 from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
+from scipy.spatial import cKDTree
 
 
 DEFAULT_COLORS = {
@@ -55,6 +57,7 @@ VDW_RADII = {
 # Match the relative visual sizes in the supplied Tachyon/OVITO reference.
 DISPLAY_FACTORS = {"C": 0.65, "S": 0.80, "Ti": 1.00, "Ni": 1.03}
 DEFAULT_BALL_SCALE = 0.65
+UNIT_REPEAT = (1, 1, 1)
 INK = (48, 57, 69)
 OUTPUT_DIR = Path(__file__).resolve().parent / "renders_tachyon"
 TRANSITION_METALS = {
@@ -218,33 +221,38 @@ def find_bonds(
     include_metal_metal: bool,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Find covalent neighbors explicitly present inside this POSCAR cell."""
+    if len(atoms) < 2:
+        return []
     symbols = atoms.get_chemical_symbols()
-    cov_radii = [float(covalent_radii[atomic_numbers[symbol]]) for symbol in symbols]
+    cov_radii = covalent_radii[atoms.numbers]
     bonds: list[tuple[np.ndarray, np.ndarray]] = []
-    for i in range(len(atoms)):
-        for j in range(i + 1, len(atoms)):
-            if (
-                not include_metal_metal
-                and symbols[i] in TRANSITION_METALS
-                and symbols[j] in TRANSITION_METALS
-            ):
-                continue
-            # Use the direct in-cell separation, not a minimum-image distance:
-            # ball-and-stick must not invent atoms or bonds across boundaries.
-            displacement = np.asarray(xyz[j] - xyz[i], dtype=float)
-            distance = float(np.linalg.norm(displacement))
-            cutoff = factor * (cov_radii[i] + cov_radii[j])
-            if distance <= 1e-6 or distance > cutoff:
-                continue
-            direction = displacement / distance
-            # End rods just inside each ball, avoiding deep cylinder/sphere
-            # intersections that produce unnaturally dark AO pinholes.
-            trim_i = min(atom_radii[i] * 0.80, distance * 0.40)
-            trim_j = min(atom_radii[j] * 0.80, distance * 0.40)
-            start = xyz[i] + direction * trim_i
-            end = xyz[i] + displacement - direction * trim_j
-            if np.linalg.norm(end - start) > 1e-5:
-                bonds.append((start, end))
+    # Query only direct, nearby pairs even for large visual supercells.
+    # The per-element covalent cutoff below still decides which pairs bond.
+    cutoff_max = np.nextafter(2 * factor * float(cov_radii.max()), np.inf)
+    pairs = cKDTree(xyz).query_pairs(cutoff_max)
+    for i, j in sorted(pairs):
+        if (
+            not include_metal_metal
+            and symbols[i] in TRANSITION_METALS
+            and symbols[j] in TRANSITION_METALS
+        ):
+            continue
+        # Use the direct in-cell separation, not a minimum-image distance:
+        # ball-and-stick must not invent atoms or bonds across boundaries.
+        displacement = np.asarray(xyz[j] - xyz[i], dtype=float)
+        distance = float(np.linalg.norm(displacement))
+        cutoff = factor * (cov_radii[i] + cov_radii[j])
+        if distance <= 1e-6 or distance > cutoff:
+            continue
+        direction = displacement / distance
+        # End rods just inside each ball, avoiding deep cylinder/sphere
+        # intersections that produce unnaturally dark AO pinholes.
+        trim_i = min(atom_radii[i] * 0.80, distance * 0.40)
+        trim_j = min(atom_radii[j] * 0.80, distance * 0.40)
+        start = xyz[i] + direction * trim_i
+        end = xyz[i] + displacement - direction * trim_j
+        if np.linalg.norm(end - start) > 1e-5:
+            bonds.append((start, end))
     return bonds
 
 
@@ -457,6 +465,20 @@ def model_radius(symbol: str, *, model: str, ball_scale: float, ball_stick_atom_
     return radius * ball_stick_atom_scale if model == "ball-stick" else radius
 
 
+def validate_repeat(values: Sequence[int]) -> tuple[int, int, int]:
+    try:
+        a, b, c = map(index, values)
+        if min(a, b, c) >= 1:
+            return a, b, c
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("Las réplicas A, B y C deben ser enteros mayores o iguales a 1.")
+
+
+def repeat_suffix(repetitions: tuple[int, int, int]) -> str:
+    return "_" + "x".join(map(str, repetitions)) if repetitions != UNIT_REPEAT else ""
+
+
 def load_geometry(
     source: Path | Atoms,
     *,
@@ -468,10 +490,14 @@ def load_geometry(
     bond_radius: float,
     sphere_scale: float = 1.0,
     radius_overrides: Mapping[str, float] | None = None,
+    repetitions: Sequence[int] = UNIT_REPEAT,
 ) -> StructureGeometry:
     atoms = source if isinstance(source, Atoms) else read_structure(source)
+    repetitions = validate_repeat(repetitions)
+    if repetitions != UNIT_REPEAT:
+        atoms = atoms.repeat(repetitions)
     cell = np.asarray(atoms.cell, dtype=float)
-    # Keep fractional coordinates outside [0, 1) and use only listed atoms.
+    # Keep the original coordinates and translated copies outside [0, 1).
     xyz = atoms.get_scaled_positions(wrap=False) @ cell
     symbols = atoms.get_chemical_symbols()
     overrides = radius_overrides or {}
@@ -689,6 +715,7 @@ def render_structure(
     show_title: bool = True,
     show_legend: bool = True,
     overwrite: bool = True,
+    repetitions: Sequence[int] = UNIT_REPEAT,
 ) -> None:
     if destination.resolve() == source.resolve() or (
         destination.exists() and source.exists() and destination.samefile(source)
@@ -699,7 +726,7 @@ def render_structure(
         geometry = load_geometry(
             source, ball_scale=ball_scale, model=model, bond_factor=bond_factor,
             include_metal_metal=include_metal_metal, ball_stick_atom_scale=ball_stick_atom_scale,
-            bond_radius=bond_radius,
+            bond_radius=bond_radius, repetitions=repetitions,
         )
     orbit = camera is not None or orientation is not None
     view = camera or Camera(orientation or elevation_orientation(elevation_degrees), frame_zoom)
@@ -792,6 +819,8 @@ def main() -> int:
     parser.add_argument("-i", "--input", action="append", type=Path, help="POSCAR; se puede repetir")
     parser.add_argument("--viewer", action="store_true", help="abre el visor interactivo")
     parser.add_argument("--show-cell", action="store_true", help="muestra la celda unidad")
+    parser.add_argument("--repeat", type=int, nargs=3, metavar=("A", "B", "C"), default=UNIT_REPEAT,
+                        help="réplicas en los vectores de celda (default 1 1 1)")
     parser.add_argument("--dock-icon", type=Path, metavar="PNG", help="icono personalizado del visor")
     parser.add_argument("-o", "--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--tachyon-bin", type=Path, help="ruta al ejecutable Tachyon")
@@ -839,6 +868,7 @@ def main() -> int:
         parser.error("--elevation debe estar entre 0 y 90 grados")
 
     try:
+        repetitions = validate_repeat(args.repeat)
         colors = parse_colors(args.color)
         executable = tachyon_executable(args.tachyon_bin)
     except (ValueError, argparse.ArgumentTypeError, FileNotFoundError) as exc:
@@ -851,6 +881,7 @@ def main() -> int:
         include_metal_metal=not args.exclude_metal_metal,
         ball_stick_atom_scale=args.ball_stick_atom_scale,
         bond_radius=args.bond_radius,
+        repetitions=repetitions,
     )
     render = partial(
         render_structure, executable=executable, colors=colors, longest_edge=args.pixels,
@@ -876,6 +907,7 @@ def main() -> int:
             pixels=args.pixels, aa_samples=args.aa_samples, ao_samples=args.ao_samples,
             original_light_options=(args.ao_brightness, args.direct_brightness, args.direct_rescale),
             radius_defaults=dict(ball_scale=args.ball_scale, ball_stick_atom_scale=args.ball_stick_atom_scale),
+            repetitions=repetitions,
         )
 
     inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]
@@ -889,8 +921,9 @@ def main() -> int:
             failed = True
             continue
         model_suffix = "_ball-stick" if args.model == "ball-stick" else ""
-        image_label = f"{source.name}{args.suffix}{model_suffix}"
-        destination = args.output_dir / f"{source.stem}{args.suffix}{model_suffix}.png"
+        suffix = args.suffix + repeat_suffix(repetitions) + model_suffix
+        image_label = f"{source.name}{suffix}"
+        destination = args.output_dir / f"{source.stem}{suffix}.png"
         try:
             render(source, destination, image_label)
             print(f"Render Tachyon guardado: {destination}")

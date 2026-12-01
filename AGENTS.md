@@ -19,8 +19,8 @@ Antes de cambiar código, lee `context.md` y `README.md`. El programa principal 
 - Respetar las coordenadas fraccionarias escritas en el archivo. Se usa `wrap=False`
   intencionalmente: algunos archivos contienen coordenadas fuera de [0,1), y envolverlas
   superpone átomos o los hace desaparecer visualmente.
-- No añadir réplicas periódicas de átomos. Ball-stick muestra solo los átomos que
-  aparecen en el POSCAR y conecta solo pares dentro de esa celda.
+- Replicar átomos únicamente cuando se solicite mediante A × B × C o `--repeat`.
+  Ball-stick conecta por distancia directa los átomos presentes en la escena.
 - Ball-stick detecta enlaces con radios covalentes de ASE y `--bond-factor` (default
   1.2). Los enlaces metal-metal se incluyen salvo que se pida `--exclude-metal-metal`.
 - Mantener los CPK de los átomos en ambos modelos. Los enlaces ball-stick tienen

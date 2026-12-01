@@ -41,6 +41,21 @@ En macOS la aplicación se llama **SayMOL!** en el Dock y en la ventana. Usa
 archivo con **Abrir POSCAR…**. En la barra principal están el selector de
 cámara, **Vista previa rápida** y **Renderizar PNG…**.
 
+También puedes arrastrar un POSCAR o CONTCAR desde el gestor de archivos al
+área de la estructura. El arrastre necesita `tkinterdnd2` en el mismo entorno
+desde el que inicias SayMOL!. Si ya tenías instalado el visor, vuelve a ejecutar
+`python -m pip install -r requirements.txt`.
+
+#### Réplicas de celda
+
+En **Celda**, indica cuántas copias quieres en cada vector de red con **A**,
+**B** y **C** y pulsa **Aplicar**. El valor inicial es **1 × 1 × 1**. Para
+ampliar una lámina en su plano, usa por ejemplo **2 × 2 × 1**. En una
+estructura con vacío, replicar en C también replica esa separación.
+**Mostrar contorno de celda** dibuja las aristas exteriores del conjunto.
+El visor, la vista previa y la exportación usan el mismo ajuste, que también
+se guarda en los presets de escena. El POSCAR de origen queda intacto.
+
 #### Cámaras
 
 Arrastra sobre la estructura para girar y usa **Mayús + arrastre** para
@@ -88,7 +103,7 @@ En **Exportación**, especifica el lado mayor del área estructural en píxeles
 y la calidad por separado. **Borrador**, **Estándar** y **Alta** seleccionan
 las muestras de antialiasing y oclusión ambiental. En **Avanzado** puedes
 editarlas individualmente. Ajusta el margen en Å por lado, el fondo (transparente
-por defecto o un color sólido), la celda unidad y el pie de figura. Si habilitas
+por defecto o un color sólido) y el pie de figura. Si habilitas
 el título y dejas el campo vacío, se usa el nombre del archivo. Título y leyenda
 se dibujan debajo del área estructural. El encuadre y el zoom pueden recortar
 la estructura. La barra de estado muestra el progreso del color, la máscara y
@@ -121,9 +136,9 @@ python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --eleva
 python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --elevation 90 --suffix _side
 ```
 
-Los PNG transparentes se guardan en `renders_tachyon/` junto al programa. Ball-stick
-muestra exactamente los átomos enumerados en el POSCAR, sin réplicas periódicas, y
-detecta enlaces dentro de la celda con el factor covalente `1.2`. Sus radios por defecto
+Los PNG transparentes se guardan en `renders_tachyon/` junto al programa. Por
+defecto se muestran los átomos enumerados en el POSCAR. Ball-stick detecta
+enlaces por distancia directa con el factor covalente `1.2`. Sus radios por defecto
 son `--ball-stick-atom-scale 0.42` y `--bond-radius 0.095` Å. Todos los enlaces detectados,
 incluidos los metal-metal, se muestran por defecto; `--exclude-metal-metal` permite
 ocultarlos si la red queda demasiado densa. Consulta `python3 render_poscar_tachyon.py --help`
@@ -131,3 +146,6 @@ para ver todas las opciones.
 
 Añade `--show-cell` para incluir la celda unidad en el PNG o abrir el visor con
 la casilla activada.
+
+Para renderizar una celda replicada, añade `--repeat 2 2 1`. El PNG lleva el
+sufijo `_2x2x1` para distinguirlo del render de la celda original.
