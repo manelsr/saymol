@@ -15,12 +15,14 @@ from __future__ import annotations
 import argparse
 import glob
 import math
+import os
+import plistlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import product
@@ -30,7 +32,7 @@ import numpy as np
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
 from ase.io import read
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
 
 DEFAULT_COLORS = {
@@ -74,6 +76,86 @@ class CameraOrientation:
     def right(self) -> np.ndarray:
         # Camera raster convention in Tachyon's camera_init().
         return np.cross(self.up, self.view)
+
+
+@dataclass(frozen=True)
+class Camera:
+    orientation: CameraOrientation
+    zoom: float = 1.0
+    pan: tuple[float, float] = (0.0, 0.0)
+    pivot: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class DirectionalLight:
+    azimuth: float
+    elevation: float
+    intensity: float = 1.0
+    color: tuple[int, int, int] = (255, 255, 255)
+    enabled: bool = True
+
+    def direction(self, camera: CameraOrientation) -> np.ndarray:
+        azimuth, elevation = map(math.radians, (self.azimuth, self.elevation))
+        toward_light = (
+            math.cos(elevation) * (math.sin(azimuth) * camera.right - math.cos(azimuth) * camera.view)
+            + math.sin(elevation) * camera.up
+        )
+        return -toward_light
+
+
+@dataclass(frozen=True)
+class Lighting:
+    lights: tuple[DirectionalLight, ...]
+    ambient: float
+    direct: float
+
+
+LIGHTING_PRESETS = {
+    "Suave": Lighting((DirectionalLight(-35, 40, 0.85), DirectionalLight(45, 15, 0.30)), 1.0, 0.40),
+    "Contraste": Lighting((DirectionalLight(-60, 35, 1.0),), 0.65, 0.80),
+    "Uniforme": Lighting((
+        DirectionalLight(-55, 35, 0.50), DirectionalLight(55, 35, 0.50),
+        DirectionalLight(0, -40, 0.45), DirectionalLight(165, 20, 0.30),
+    ), 1.0, 0.33),
+}
+QUALITY_PRESETS = {"Borrador": (2, 8), "Estándar": (8, 64), "Alta": (16, 128)}
+MAC_VIEWER_LAUNCH = "SAYMOL_MAC_VIEWER_LAUNCH"
+
+
+def launch_macos_viewer() -> int:
+    # macOS gets the Dock name from the running executable's app bundle.
+    # Use this environment's own interpreter, keeping its packages and Tk.
+    with tempfile.TemporaryDirectory(prefix="saymol-") as directory:
+        contents = Path(directory) / "SayMOL!.app" / "Contents"
+        executable = contents / "MacOS" / "SayMOL!"
+        executable.parent.mkdir(parents=True)
+        executable.symlink_to(Path(sys.executable).absolute())
+        with (contents / "Info.plist").open("wb") as stream:
+            plistlib.dump({
+                "CFBundleExecutable": executable.name,
+                "CFBundleDisplayName": "SayMOL!",
+                "CFBundleName": "SayMOL!",
+                "CFBundleIdentifier": "local.saymol.viewer",
+                "CFBundlePackageType": "APPL",
+            }, stream)
+        env = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
+        env[MAC_VIEWER_LAUNCH] = "1"
+        return subprocess.call([str(executable), str(Path(__file__).resolve()), *sys.argv[1:]], env=env)
+
+
+def original_light(camera: CameraOrientation) -> np.ndarray:
+    if camera.view[2] < -0.999:
+        direction = np.array([-0.38, 0.48, 0.79])
+    else:
+        direction = -0.55 * camera.view + 0.65 * camera.up + 0.25 * camera.right
+    return direction / np.linalg.norm(direction)
+
+
+def original_lighting(camera: CameraOrientation, ambient: float, intensity: float, direct: float) -> Lighting:
+    source = -original_light(camera)
+    azimuth = math.degrees(math.atan2(source @ camera.right, -source @ camera.view))
+    elevation = math.degrees(math.asin(np.clip(source @ camera.up, -1.0, 1.0)))
+    return Lighting((DirectionalLight(azimuth, elevation, intensity),), ambient, direct)
 
 
 @dataclass(frozen=True)
@@ -228,12 +310,15 @@ def scene_text(
     mask_only: bool = False,
     *,
     cell_edges: Sequence[Cylinder] = (),
+    lighting: Lighting | None = None,
 ) -> str:
     lines = [
         "BEGIN_SCENE",
         f"  RESOLUTION {width} {height}",
         "  BACKGROUND 0.0 0.0 0.0",
     ]
+    if lighting is not None:
+        ao_brightness, direct_rescale = lighting.ambient, lighting.direct
     if not mask_only:
         lines.extend(
             [
@@ -249,7 +334,7 @@ def scene_text(
         [
             "  CAMERA",
             "    PROJECTION ORTHOGRAPHIC",
-            f"    ZOOM {zoom:.10f}",
+            f"    ZOOM {zoom:.14g}",
             "    ASPECTRATIO 1.0",
             f"    ANTIALIASING {aa_samples}",
             "    RAYDEPTH 8",
@@ -261,20 +346,20 @@ def scene_text(
     )
 
     if not mask_only:
-        if view_direction[2] < -0.999:
-            light = np.array([-0.38, 0.48, 0.79], dtype=float)
+        camera = CameraOrientation(view_direction, up_direction)
+        if lighting is None:
+            lights = [(original_light(camera), (direct_brightness,) * 3)]
         else:
-            right_direction = np.cross(view_direction, up_direction)
-            light = -0.55 * view_direction + 0.65 * up_direction - 0.25 * right_direction
-        light /= np.linalg.norm(light)
-        brightness = direct_brightness
-        lines.extend(
-            [
-                "  DIRECTIONAL_LIGHT",
-                f"    DIRECTION {light[0]:.7f} {light[1]:.7f} {light[2]:.7f}",
-                f"    COLOR {brightness:.5f} {brightness:.5f} {brightness:.5f}",
+            lights = [
+                (light.direction(camera), tuple(light.intensity * channel / 255 for channel in light.color))
+                for light in lighting.lights if light.enabled and light.intensity > 0
             ]
-        )
+        for direction, rgb in lights:
+            lines.extend([
+                "  DIRECTIONAL_LIGHT",
+                "    DIRECTION " + " ".join(f"{value:.7f}" for value in direction),
+                "    COLOR " + " ".join(f"{value:.5f}" for value in rgb),
+            ])
 
     texture_colors = {
         symbol: color_map.get(symbol, FALLBACK_COLOR)
@@ -367,6 +452,11 @@ def read_structure(source: Path) -> Atoms:
     return atoms
 
 
+def model_radius(symbol: str, *, model: str, ball_scale: float, ball_stick_atom_scale: float) -> float:
+    radius = VDW_RADII.get(symbol, 1.35) * DISPLAY_FACTORS.get(symbol, 1.0) * ball_scale
+    return radius * ball_stick_atom_scale if model == "ball-stick" else radius
+
+
 def load_geometry(
     source: Path | Atoms,
     *,
@@ -377,25 +467,30 @@ def load_geometry(
     ball_stick_atom_scale: float,
     bond_radius: float,
     sphere_scale: float = 1.0,
+    radius_overrides: Mapping[str, float] | None = None,
 ) -> StructureGeometry:
     atoms = source if isinstance(source, Atoms) else read_structure(source)
     cell = np.asarray(atoms.cell, dtype=float)
     # Keep fractional coordinates outside [0, 1) and use only listed atoms.
     xyz = atoms.get_scaled_positions(wrap=False) @ cell
-    radii = np.array([
-        VDW_RADII.get(atom.symbol, 1.35) * DISPLAY_FACTORS.get(atom.symbol, 1.0) * ball_scale
-        for atom in atoms
-    ])
+    symbols = atoms.get_chemical_symbols()
+    overrides = radius_overrides or {}
+    by_element = {
+        symbol: overrides[symbol] if symbol in overrides else model_radius(
+            symbol, model=model, ball_scale=ball_scale, ball_stick_atom_scale=ball_stick_atom_scale,
+        )
+        for symbol in set(symbols)
+    }
+    radii = np.array([by_element[symbol] * sphere_scale for symbol in symbols])
+    if not np.all(np.isfinite(radii) & (radii > 0)):
+        raise ValueError("Los radios efectivos deben ser positivos y finitos.")
     bonds = []
-    if model == "ball-stick":
-        radii *= ball_stick_atom_scale
-    radii *= sphere_scale
     if model == "ball-stick":
         bonds = [
             (start, end, bond_radius)
             for start, end in find_bonds(atoms, xyz, radii, bond_factor, include_metal_metal)
         ]
-    return StructureGeometry(xyz, cell, atoms.get_chemical_symbols(), radii, bonds)
+    return StructureGeometry(xyz, cell, symbols, radii, bonds)
 
 
 def elevation_orientation(degrees: float) -> CameraOrientation:
@@ -410,6 +505,10 @@ def elevation_orientation(degrees: float) -> CameraOrientation:
 def camera_frame(
     geometry: StructureGeometry, orientation: CameraOrientation, *, orbit: bool,
     frame_zoom: float = 1.0, cell_edges: Sequence[Cylinder] = (),
+    pan: tuple[float, float] = (0.0, 0.0),
+    pivot_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    margin: float = 0.55,
+    reference: tuple[str, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the target point and visible span along the raster axes."""
     basis = np.stack((orientation.right, orientation.up))
@@ -417,8 +516,6 @@ def camera_frame(
     radii = geometry.radii[:, None]
     lower = np.min(projected - radii, axis=0)
     upper = np.max(projected + radii, axis=0)
-    margin = 0.55
-
     cylinders = [*geometry.bonds, *cell_edges] if orbit else cell_edges
     if cylinders:
         starts, ends, cylinder_radii = zip(*cylinders)
@@ -432,10 +529,24 @@ def camera_frame(
         upper = np.maximum(upper, (np.maximum(projected_starts, projected_ends) + radial_span).max(axis=0))
 
     if orbit:
-        pivot = geometry.xyz.mean(axis=0)
+        pivot = geometry.xyz.mean(axis=0) + pivot_offset
+        if reference is not None:
+            normal = np.cross(*geometry.cell[:2])
+            length = np.linalg.norm(normal)
+            if length <= 1e-12 or abs((normal / length) @ orientation.up) < 1 - 1e-6:
+                raise ValueError("Para alinear el plano AB, usa una cámara lateral con su normal en vertical.")
+            if normal @ geometry.cell[2] < 0:
+                normal = -normal
+            normal /= length
+            element, tolerance = reference
+            heights = geometry.xyz[np.array(geometry.symbols) == element] @ normal
+            if not len(heights):
+                raise ValueError(f"No hay átomos de {element} para definir el plano de referencia.")
+            level = heights[heights >= max(heights) - tolerance].mean()
+            pivot += normal * (level - pivot @ normal)
         center = basis @ pivot
         span = 2 * (np.maximum(center - lower, upper - center) + margin)
-        return pivot, span / frame_zoom
+        return pivot + np.asarray(pan) @ basis, span / frame_zoom
 
     # Retain the CLI's in-plane cell footprint for the legacy elevation views.
     if not cell_edges:
@@ -448,6 +559,97 @@ def camera_frame(
     lower -= margin
     upper += margin
     return ((lower + upper) * 0.5) @ basis, (upper - lower) / frame_zoom
+
+
+def raster_frame(
+    span: Sequence[float], longest_edge: int, pixels_per_angstrom: float | None = None,
+    preview_limit: int | None = None,
+) -> tuple[int, int, float]:
+    """Return raster width, height and actual orthographic density."""
+    scale = pixels_per_angstrom if pixels_per_angstrom is not None else (longest_edge - 2) / max(span)
+    if preview_limit is not None:
+        scale = min(scale, (preview_limit - 2) / max(span))
+    width, height = (round(length * scale) + 2 for length in span)
+    if max(width, height) >= 65536:
+        raise ValueError("La resolución supera el tamaño máximo de Tachyon/TGA. Reduce los píxeles por Å.")
+    return width, height, scale
+
+
+def append_footer(
+    art: Image.Image, title: str, legend: bool, symbols: Sequence[str],
+    colors: Mapping[str, tuple[int, int, int]], longest_edge: int,
+    background: tuple[int, int, int] | None,
+) -> Image.Image:
+    if not title and not legend:
+        if background is None:
+            return art
+        canvas = Image.new("RGBA", art.size, (*background, 255))
+        canvas.alpha_composite(art)
+        return canvas
+
+    width, height = art.size
+    font_size = max(10, min(int(longest_edge * 0.020), width // 8))
+    small_size = max(9, int(font_size * 0.68))
+    try:
+        font = ImageFont.truetype("Arial.ttf", font_size)
+        small_font = ImageFont.truetype("Arial.ttf", small_size)
+    except OSError:
+        font = ImageFont.load_default(size=font_size)
+        small_font = ImageFont.load_default(size=small_size)
+    margin = min(max(4, font_size), width // 6)
+    available = width - 2 * margin
+    title_lines = []
+    for paragraph in title.splitlines():
+        line = ""
+        for word in paragraph.split():
+            candidate = f"{line} {word}" if line else word
+            if line and font.getlength(candidate) > available:
+                title_lines.append(line)
+                line = word
+            else:
+                line = candidate
+            while len(line) > 1 and font.getlength(line) > available:
+                cut = max(1, int(len(line) * available / font.getlength(line)))
+                title_lines.append(line[:cut])
+                line = line[cut:]
+        if line:
+            title_lines.append(line)
+
+    dot = max(6, small_size * 2 // 3)
+    gap = max(3, small_size // 3)
+    legend_rows: list[list[tuple[str, int]]] = []
+    x = margin
+    if legend:
+        legend_rows.append([])
+        for symbol in sorted(set(symbols), key=lambda symbol: (symbol not in colors, symbol)):
+            item_width = dot + gap + math.ceil(small_font.getlength(symbol))
+            if x + item_width > width - margin and legend_rows[-1]:
+                legend_rows.append([])
+                x = margin
+            legend_rows[-1].append((symbol, x))
+            x += item_width + gap * 3
+
+    line_height, row_height = font_size + gap * 2, small_size + gap * 2
+    footer_height = max(
+        min(max(150, int(longest_edge * 0.085)), max(28, width // 2)),
+        len(title_lines) * line_height + len(legend_rows) * row_height + 2 * margin,
+    )
+    bg = (*background, 255) if background is not None else (0, 0, 0, 0)
+    ink = (245, 246, 248) if background and np.dot(background, (0.299, 0.587, 0.114)) < 125 else INK
+    canvas = Image.new("RGBA", (width, height + footer_height), bg)
+    canvas.alpha_composite(art)
+    draw = ImageDraw.Draw(canvas)
+    y = height + (footer_height - len(title_lines) * line_height - len(legend_rows) * row_height) // 2
+    for line in title_lines:
+        draw.text((margin, y + line_height // 2), line, fill=ink, font=font, anchor="lm")
+        y += line_height
+    for row in legend_rows:
+        center = y + row_height // 2
+        for symbol, x in row:
+            draw.ellipse((x, center - dot // 2, x + dot, center + dot // 2), fill=colors.get(symbol, FALLBACK_COLOR))
+            draw.text((x + dot + gap, center), symbol, fill=ink, font=small_font, anchor="lm")
+        y += row_height
+    return canvas
 
 
 def render_structure(
@@ -477,6 +679,16 @@ def render_structure(
     frame_zoom: float = 1.0,
     progress: RenderProgress | None = None,
     show_cell: bool = False,
+    camera: Camera | None = None,
+    frame: tuple[np.ndarray, np.ndarray] | None = None,
+    lighting: Lighting | None = None,
+    margin: float = 0.55,
+    pixels_per_angstrom: float | None = None,
+    preview_limit: int | None = None,
+    background: tuple[int, int, int] | None = None,
+    show_title: bool = True,
+    show_legend: bool = True,
+    overwrite: bool = True,
 ) -> None:
     if destination.resolve() == source.resolve() or (
         destination.exists() and source.exists() and destination.samefile(source)
@@ -489,20 +701,20 @@ def render_structure(
             include_metal_metal=include_metal_metal, ball_stick_atom_scale=ball_stick_atom_scale,
             bond_radius=bond_radius,
         )
-    orbit = orientation is not None
-    camera = orientation if orbit else elevation_orientation(elevation_degrees)
+    orbit = camera is not None or orientation is not None
+    view = camera or Camera(orientation or elevation_orientation(elevation_degrees), frame_zoom)
     cell_edges = unit_cell_edges(geometry.cell) if show_cell else []
-    target, (span_x, span_y) = camera_frame(
-        geometry, camera, orbit=orbit, frame_zoom=frame_zoom, cell_edges=cell_edges,
+    target, span = frame if frame is not None else camera_frame(
+        geometry, view.orientation, orbit=orbit, frame_zoom=view.zoom, cell_edges=cell_edges,
+        pan=view.pan, pivot_offset=view.pivot, margin=margin,
     )
-    view_direction, up_direction = camera.view, camera.up
+    view_direction, up_direction = view.orientation.view, view.orientation.up
     padding = max(geometry.radii) + 0.55
     sphere_instances = list(zip(geometry.symbols, geometry.xyz, geometry.radii))
-    scale = (longest_edge - 2) / max(span_x, span_y)
-    width = int(round(span_x * scale)) + 2
-    art_height = int(round(span_y * scale)) + 2
-    footer_height = max(150, int(longest_edge * 0.085))
-    zoom = 1.0 / span_y
+    width, art_height, scale = raster_frame(span, longest_edge, pixels_per_angstrom, preview_limit)
+    # Tachyon's vertical span is 1/zoom. Use the actual, integer raster height
+    # so both axes have exactly the requested density after pixel rounding.
+    zoom = scale / art_height
     if orbit:
         depth = float(np.max(np.abs((geometry.xyz - target) @ view_direction))) + padding
     else:
@@ -513,14 +725,14 @@ def render_structure(
             max(abs((point - target) @ view_direction) + radius
                 for start, end, radius in cell_edges for point in (start, end)),
         )
-    camera_distance = max(30.0, depth + max(span_x, span_y) * 3.0)
+    camera_distance = max(30.0, depth + max(span) * 3.0)
     camera_center = target - view_direction * camera_distance
 
     color_scene = scene_text(
         geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
         width, art_height, zoom, camera_center, view_direction, up_direction,
         aa_samples, ao_samples, ao_brightness, direct_brightness, direct_rescale, specular_amount,
-        cell_edges=cell_edges,
+        cell_edges=cell_edges, lighting=lighting,
     )
     mask_scene = scene_text(
         geometry.symbols, sphere_instances, geometry.bonds, colors, bond_color, model,
@@ -540,8 +752,7 @@ def render_structure(
     rgb = np.asarray(rgb_image, dtype=np.float32)
     mask_rgb = np.asarray(mask_image, dtype=np.float32)
     coverage = mask_rgb.max(axis=2)
-    peak = max(float(np.percentile(coverage, 99.9)), 1.0)
-    alpha = np.clip(coverage / peak, 0.0, 1.0)
+    alpha = coverage / 255.0
 
     # Tachyon writes RGB/Targa, so a second solid-white pass supplies the exact
     # antialiased silhouette. Unpremultiply the color pass to retain clean edges.
@@ -553,44 +764,25 @@ def render_structure(
     )
     art = Image.fromarray(rgba, mode="RGBA")
 
-    canvas = Image.new("RGBA", (width, art_height + footer_height), (0, 0, 0, 0))
-    canvas.alpha_composite(art, (0, 0))
-    draw = ImageDraw.Draw(canvas)
-    font_size = max(15, int(longest_edge * 0.020))
-    from PIL import ImageFont
-
-    try:
-        font = ImageFont.truetype("Arial.ttf", font_size)
-        small_font = ImageFont.truetype("Arial.ttf", max(12, int(font_size * 0.68)))
-    except OSError:
-        font = ImageFont.load_default(size=font_size)
-        small_font = ImageFont.load_default(size=max(12, int(font_size * 0.68)))
-
-    footer_y = art_height + footer_height // 2
-    margin_px = max(20, int(padding * scale * 0.5 / frame_zoom))
-    title = image_label
-    title_box = draw.textbbox((0, 0), title, font=font)
-    title_y = footer_y - (title_box[3] - title_box[1]) // 2 - title_box[1]
-    draw.text((margin_px, title_y), title, fill=INK, font=font)
-
-    species = sorted(set(geometry.symbols), key=lambda symbol: (symbol not in colors, symbol))
-    items = []
-    for symbol in species:
-        box = draw.textbbox((0, 0), symbol, font=small_font)
-        items.append((symbol, colors.get(symbol, FALLBACK_COLOR), box[2] - box[0], box[3] - box[1], box[1]))
-    dot = max(12, int(longest_edge * 0.008))
-    gap, dot_gap = max(14, int(longest_edge * 0.012)), max(8, int(longest_edge * 0.006))
-    legend_width = sum(dot + dot_gap + item[2] for item in items) + max(0, len(items) - 1) * gap
-    x = width - margin_px - legend_width
-    for symbol, color, text_width, text_height, text_top in items:
-        draw.ellipse((x, footer_y - dot // 2, x + dot, footer_y + dot // 2), fill=color)
-        text_x = x + dot + dot_gap
-        text_y = footer_y - text_height // 2 - text_top
-        draw.text((text_x, text_y), symbol, fill=INK, font=small_font)
-        x = text_x + text_width + gap
-
+    canvas = append_footer(
+        art, image_label if show_title else "", show_legend, geometry.symbols, colors,
+        max(art.size), background,
+    )
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("Pixels per Angstrom", f"{scale:.12g}")
+    metadata.add_text("Structure raster", f"{width}x{art_height}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(destination, format="PNG", optimize=True, dpi=(300, 300))
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".tachyon-", delete=False) as output:
+        staged = Path(output.name)
+    try:
+        canvas.save(staged, format="PNG", optimize=preview_limit is None, dpi=(300, 300), pnginfo=metadata)
+        if overwrite:
+            # Replace atomically and leave an earlier render intact if encoding fails.
+            os.replace(staged, destination)
+        else:
+            os.link(staged, destination)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -670,6 +862,8 @@ def main() -> int:
     if args.viewer:
         if args.input and len(args.input) > 1:
             parser.error("--viewer admite un POSCAR inicial")
+        if sys.platform == "darwin" and os.environ.pop(MAC_VIEWER_LAUNCH, None) is None:
+            return launch_macos_viewer()
         try:
             from poscar_viewer import run_viewer
         except ImportError as exc:
@@ -679,6 +873,9 @@ def main() -> int:
             elevation_orientation(args.elevation), colors, args.bond_color,
             partial(load_geometry, **geometry_options), render, bond_radius=args.bond_radius,
             show_cell=args.show_cell, dock_icon=args.dock_icon,
+            pixels=args.pixels, aa_samples=args.aa_samples, ao_samples=args.ao_samples,
+            original_light_options=(args.ao_brightness, args.direct_brightness, args.direct_rescale),
+            radius_defaults=dict(ball_scale=args.ball_scale, ball_stick_atom_scale=args.ball_stick_atom_scale),
         )
 
     inputs = args.input or [Path(name) for name in sorted(glob.glob("POSCAR*")) if Path(name).is_file()]

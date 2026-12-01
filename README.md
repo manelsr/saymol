@@ -36,47 +36,78 @@ python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"
 python3 render_poscar_tachyon.py --viewer --model ball-stick
 ```
 
-Sin `-i`, selecciona el archivo con **Abrir POSCAR…**. Arrastra con el botón
-izquierdo para girar alrededor del centro de la estructura. Los botones
-**XY**, **XZ** e **YZ** usan los planos cartesianos. **a\***, **b\*** y
-**c\*** miran perpendicularmente a las caras BC, CA y AB de la celda,
-respectivamente, también para celdas oblicuas.
-El indicador XYZ de la esquina inferior izquierda gira con la vista. Un
-punto indica que el eje apunta hacia ti y una cruz que apunta hacia el fondo.
-Marca **Mostrar celda unidad** para dibujar las 12 aristas del POSCAR tanto
-en la vista previa como en el PNG, con la altura de vacío que tenga la celda.
+En macOS la aplicación se llama **SayMOL!** en el Dock y en la ventana. Usa
+`--dock-icon "/ruta/al/logo.png"` para sustituir el icono. Sin `-i`, elige el
+archivo con **Abrir POSCAR…**. En la barra principal están el selector de
+cámara, **Vista previa rápida** y **Renderizar PNG…**.
 
-Usa **+**, **−** o el desplazamiento del ratón o trackpad sobre la estructura
-para acercar o alejar el encuadre. **Restablecer vista** recupera la orientación
-con la que abriste el POSCAR y el zoom al 100 %. Para cambiar el color de una
-especie, selecciónala en **Elemento** y pulsa **Cambiar color…**. Los cambios de
-color se mantienen durante la sesión.
+#### Cámaras
 
-En **Modelo** puedes alternar entre **CPK (espacio lleno)** y **Bolas y
-varillas**. **Escala de esferas (×)** multiplica los radios de partida del
-modelo. Cada modelo conserva su escala durante la sesión. En **Bolas y
-varillas**, **Radio de enlaces (Å)** ajusta el grosor de los cilindros. Pulsa
-**Aplicar** o Enter para ver los cambios en el visor.
+Arrastra sobre la estructura para girar y usa **Mayús + arrastre** para
+desplazar el encuadre. La rueda, **+** y **−** ajustan el zoom ortográfico.
+Los botones **XY**, **XZ** e **YZ** usan los planos cartesianos. **a\***,
+**b\*** y **c\*** miran perpendicularmente a las caras BC, CA y AB,
+respectivamente. El indicador XYZ gira con la cámara. Un punto indica un
+eje hacia ti y una cruz, hacia el fondo.
 
-Pulsa **Renderizar PNG…** y elige una carpeta y un nombre de archivo. Tachyon
-usa el modelo, los radios, el ángulo, el zoom y los colores que tengas al
-pulsar el botón. El zoom
-puede recortar átomos en el borde del encuadre. Las esferas del visor llevan
-contornos para distinguir los átomos que se superponen. El PNG conserva la
-iluminación, las sombras y la transparencia de Tachyon. Las opciones de CLI
-como `--model`, `--color`,
-`--pixels` y `--output-dir` también se pueden pasar con `--viewer`.
+En el panel **Cámaras**, puedes crear, duplicar, renombrar y eliminar vistas.
+Cada una recuerda su orientación, zoom, desplazamiento H/V y centro de giro.
+Los campos H/V desplazan el centro del encuadre en los ejes de la imagen. Los
+campos XYZ desplazan, en Å, el centro de giro respecto al centro de los átomos.
+Pulsa **Aplicar** o Enter. **Restablecer** recupera la vista inicial. Al volver
+a abrir una estructura de esta sesión recuperas sus cámaras. Para reutilizarlas
+en otra sesión o estructura, guarda y carga un preset de escena.
 
-La barra de estado muestra el porcentaje de cada pasada de Tachyon, primero
-el color y después la máscara de transparencia. A continuación indica que
-se está guardando el PNG.
+#### Átomos e iluminación
 
-En macOS, el visor muestra su icono en el Dock mientras está abierto. Usa
-`--dock-icon` con un PNG si quieres mostrar tu propio logo.
+En **Átomos**, elige **CPK (espacio lleno)** o **Bolas y varillas**. Pulsa
+la muestra de color de un elemento para cambiarla. La tabla muestra radios
+**efectivos** en Å, que son los usados tanto en el visor como en el PNG.
+Si escribes un radio y una escala a la vez, el radio escrito es el efectivo
+para esa escala. Si después cambias solo la escala global, se vuelven a
+escalar los radios de partida, incluidos los personalizados. Cada modelo
+conserva sus propios radios y escala. **Restablecer** recupera el color inicial
+del elemento y el radio predeterminado del modelo a la escala actual.
+En bolas y varillas puedes ajustar también el radio de enlace en Å.
 
-```bash
-python3 render_poscar_tachyon.py --viewer --dock-icon "/ruta/al/logo.png"
-```
+**Iluminación** ofrece **Actual**, **Suave**, **Contraste** y **Uniforme**.
+Puedes añadir luces direccionales, editar su azimut, elevación, intensidad y
+color, activarlas o desactivarlas y eliminarlas. Los ángulos son relativos a la
+cámara. A 0° de azimut y elevación, la luz incide desde la cámara. El azimut
+positivo desplaza la fuente hacia la derecha y la elevación positiva la sube.
+**Vista previa rápida** abre una imagen de Tachyon calculada en segundo plano
+con la misma geometría, fondo e iluminación, hasta 540 px y con menos muestras.
+
+**Guardar preset…** y **Cargar preset…** guardan y recuperan en JSON el conjunto
+de cámaras, la iluminación, el modelo, la paleta, las escalas y los radios por
+modelo.
+
+#### Exportación
+
+En **Exportación**, especifica el lado mayor del área estructural en píxeles
+y la calidad por separado. **Borrador**, **Estándar** y **Alta** seleccionan
+las muestras de antialiasing y oclusión ambiental. En **Avanzado** puedes
+editarlas individualmente. Ajusta el margen en Å por lado, el fondo (transparente
+por defecto o un color sólido), la celda unidad y el pie de figura. Si habilitas
+el título y dejas el campo vacío, se usa el nombre del archivo. Título y leyenda
+se dibujan debajo del área estructural. El encuadre y el zoom pueden recortar
+la estructura. La barra de estado muestra el progreso del color, la máscara y
+el guardado.
+
+**Exportar lote…** permite seleccionar varios POSCAR y las cámaras que quieras
+aplicar a todos. Los nombres incorporan la cámara y se desambiguarán sin pisar
+los PNG existentes. Con **Escala fija**, el encuadre y los píxeles por Å elegidos
+determinan las dimensiones del PNG. Puedes consultar la densidad real en el campo
+de metadatos `Pixels per Angstrom`.
+
+Para una serie lateral de Pt(111), crea una cámara con el botón **Lateral AB** y
+activa **Alinear las cámaras laterales** en **Escala fija y alineación**. Indica
+`Pt` y la tolerancia de la capa. El plano de referencia es la altura media de
+los átomos de Pt dentro de esa tolerancia respecto del Pt más alto, medida en la
+normal al plano AB. Las imágenes de una misma cámara lateral comparten encuadre
+y la capa queda en la misma fila. Puedes incluir cámaras cenitales en el mismo
+lote. Para comparar cámaras y estructuras a una única densidad, activa además
+**Escala fija**.
 
 ### Render directo por terminal
 

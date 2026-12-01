@@ -41,26 +41,35 @@ python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --eleva
 Los renders tienen fondo RGBA transparente y Tachyon aplica antialiasing por
 supersampling, luz direccional, sombras y ambient occlusion.
 
-## Visor interactivo
+## Visor SayMOL!
 
-- `python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"` abre el visor.
-- El visor necesita Tkinter y permite abrir otro POSCAR desde la ventana.
-- El arrastre orbita alrededor del centro de los átomos. Los botones XY, XZ,
-  YZ y las normales a*, b*, c* ajustan la orientación de la cámara.
-- El indicador XYZ proyecta los ejes cartesianos con la misma orientación.
-  La casilla Mostrar celda unidad y la opción `--show-cell` incluyen las 12
-  aristas de la celda real del POSCAR en la vista previa y el render.
-- El visor perfila las esferas. Los botones + y − y el desplazamiento ajustan
-  el zoom, y Restablecer vista recupera la orientación y el zoom iniciales.
-- El selector de elemento y Cambiar color… actualizan la paleta de la sesión.
-- El selector de modelo alterna entre CPK (espacio lleno) y bolas y varillas.
-  Cada modelo tiene una escala de esferas propia. El radio de enlace se ajusta
-  en Å en bolas y varillas.
-- La vista previa y el render comparten la geometría, los ejes de cámara y el
-  encuadre. El botón de render captura el modelo, los radios, la orientación,
-  el zoom y los colores actuales y permite elegir la ruta del PNG.
-- El visor lee en directo los porcentajes de Tachyon para el color y la
-  máscara de transparencia. Después muestra el estado de guardado del PNG.
+- `python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"` abre el visor
+  Tkinter. En macOS se inicia con el nombre de aplicación SayMOL! y permite
+  sustituir el icono con `--dock-icon`.
+- El visor ortográfico y Tachyon usan la misma geometría. `load_geometry` calcula
+  radios de partida por modelo, sustituye los de los elementos personalizados
+  y aplica la escala global una vez. La edición en Å del visor introduce el
+  radio efectivo y guarda su equivalente antes de escalar.
+- Las cámaras guardan orientación, zoom, centro de giro XYZ y desplazamiento
+  H/V. El visor conserva las cámaras por POSCAR durante la sesión. La casilla
+  **Mostrar celda unidad** incluye las 12 aristas de la celda tanto en el
+  visor como en el render.
+- Los presets de iluminación Actual, Suave, Contraste y Uniforme usan Tachyon.
+  La vista **Actual** conserva la dirección y los ajustes de la CLI anterior.
+  Las luces añadidas o editadas indican color, intensidad, ángulos respecto
+  a la cámara y estado de activación. La vista previa rápida usa el mismo
+  motor en un hilo de trabajo con resolución y muestras reducidas.
+- Los presets de escena son archivos JSON versionados que guardan cámaras,
+  iluminación, modelo, colores, escalas y radios de átomos y enlaces.
+- La exportación separa resolución y muestras de calidad. Permite fondo sólido
+  o transparente (predeterminado), margen, título y leyenda. El proceso
+  informa del color, la máscara y el guardado. El lote combina todos los POSCAR
+  con las cámaras seleccionadas y crea destinos únicos sin sobrescribir.
+- En **Escala fija** la cámara ortográfica usa la altura real del raster para
+  calcular `ZOOM`, de modo que el redondeo de los píxeles conserva la densidad
+  elegida en ambos ejes. El PNG guarda `Pixels per Angstrom` y `Structure raster`.
+  La alineación lateral usa la altura media de la capa superior de un elemento
+  respecto al plano AB y un encuadre común por cámara lateral del lote.
 
 ## Colores y radios
 
@@ -106,8 +115,13 @@ el script no lo detecta automáticamente.
 
 ## Verificación
 
-- Sintaxis: `python3 -m py_compile render_poscar_tachyon.py`.
-- Render smoke test: POSCAR de entrada, `--pixels 800`, cada modelo y una pasada de
-  máscara transparente; confirmar que se crea un PNG RGBA con alfa 0 en las esquinas.
-- Revisar siempre que ball-stick mantiene el número de átomos del POSCAR y no añade
-  copias periódicas.
+- Sintaxis: `python3 -m py_compile render_poscar_tachyon.py poscar_viewer.py`.
+- En una carpeta temporal, renderiza ambos modelos a 900 px con
+  `--aa-samples 2 --ao-samples 8`. Comprueba RGBA, alfa cero en las esquinas
+  y el mismo número de átomos que en el POSCAR.
+- Comprueba radios de ambos modelos al cambiar la escala y compara un diámetro
+  de esfera en el PNG con el radio efectivo del visor y la densidad exportada.
+- Prueba con Tachyon varias luces y dos cámaras en un lote de dos estructuras.
+  En escala fija, comprueba los metadatos y la misma fila de referencia en las
+  imágenes laterales alineadas. Repite con un nombre de salida ocupado y
+  verifica que se conserva el archivo existente.
