@@ -1,5 +1,1 @@
-ase
-numpy
-Pillow
-scipy
-tkinterdnd2>=0.4.4.1
+.

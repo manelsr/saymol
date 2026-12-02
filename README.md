@@ -1,27 +1,66 @@
 # Renderizador de estructuras POSCAR con Tachyon
 
-Este directorio incluye `render_poscar_tachyon.py`, las dependencias de Python y el
-código fuente del motor Tachyon. El ejecutable incluido es para **macOS Apple Silicon**;
-el script lo localiza automáticamente en `tachyon-src/compile/macosx-thr/tachyon`.
-Tachyon es software libre; su código y licencia están dentro de `tachyon-src/`.
-Para contexto del proyecto y prompts reutilizables, consulta `context.md`,
-`PROMPT_PARA_AGENTE.md` y `PROMPT_CODEX_DESARROLLO.md`. Codex debe leer también
-`AGENTS.md` antes de implementar cambios.
+SayMOL! abre archivos VASP (`POSCAR` y `CONTCAR`), explora su geometría
+y genera PNG con el motor de trazado de rayos Tachyon. El visor incluye
+réplicas de celda, presets de escena y exportación por lotes.
 
-## Preparación
+## Instalación con Conda o Miniforge
 
-Se necesita Python 3.10 o superior. En macOS/Linux, abre Terminal en este directorio y crea un entorno:
+Esta vía prepara Python, Tk y Tachyon en un entorno dedicado. Si ya tienes
+Conda, ejecuta:
+
+```bash
+git clone https://github.com/manelsr/saymol.git
+cd saymol
+conda env create -f environment.yml
+conda activate saymol
+python -m pip install .
+```
+
+La instalación del paquete añade ASE, NumPy, Pillow, SciPy y
+`tkinterdnd2` para el arrastre de archivos. A partir de ahí, puedes abrir
+SayMOL! desde cualquier carpeta tras ejecutar `conda activate saymol`:
+
+```bash
+saymol
+saymol -i "/ruta/al/POSCAR"
+saymol-render -i "/ruta/al/POSCAR" --model ball-stick
+```
+
+## Instalación con pipx
+
+Si ya tienes Python 3.10 o superior con Tkinter, y Tachyon está en tu
+`PATH`, también puedes instalar el comando directamente desde GitHub:
+
+```bash
+pipx install "git+https://github.com/manelsr/saymol.git"
+pipx ensurepath
+```
+
+Abre una Terminal nueva para usar `saymol` y `saymol-render`. Si tienes
+Tachyon fuera del `PATH`, indica su ruta con `--tachyon-bin`. Puedes comprobar
+Tkinter con `python3 -m tkinter`. Si tienes varios intérpretes, puedes indicarle
+a pipx cuál usar con la opción `--python /ruta/a/python3`.
+
+Si ya creaste un lanzador manual `~/.local/bin/saymol`, muévelo o renómbralo
+antes de instalar con pipx. Para ver qué lanzador usa tu Terminal, ejecuta
+`type -a saymol`.
+
+## Desarrollo desde el código fuente
+
+También puedes usar un entorno virtual con Python 3.10 o superior:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install .
 ```
 
-El Tachyon incluido funciona en Mac Apple Silicon. En otro Mac, recompila desde el código
-fuente con `make -C tachyon-src/unix macosx-thr`. En Linux x86-64, compila con
-`make -C tachyon-src/unix linux-64-thr` y pasa el ejecutable mediante `--tachyon-bin`.
+El paquete de Python incluye el icono. Tk y el ejecutable Tachyon se
+instalan por separado, o juntos en el entorno de Conda anterior.
+La copia local del proyecto también puede ejecutar
+`python3 render_poscar_tachyon.py` y, si está disponible, detectar Tachyon
+en `tachyon-src/compile/macosx-thr/tachyon`.
 
 ## Uso
 
@@ -32,8 +71,8 @@ Abre el visor con un entorno de Python que tenga Tkinter. Compruébalo con
 Conda con Tk instalado.
 
 ```bash
-python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"
-python3 render_poscar_tachyon.py --viewer --model ball-stick
+saymol -i "/ruta/al/POSCAR"
+saymol --model ball-stick
 ```
 
 En macOS la aplicación se llama **SayMOL!** en el Dock y en la ventana. Usa
@@ -42,9 +81,8 @@ archivo con **Abrir POSCAR…**. En la barra principal están el selector de
 cámara, **Vista previa rápida** y **Renderizar PNG…**.
 
 También puedes arrastrar un POSCAR o CONTCAR desde el gestor de archivos al
-área de la estructura. El arrastre necesita `tkinterdnd2` en el mismo entorno
-desde el que inicias SayMOL!. Si ya tenías instalado el visor, vuelve a ejecutar
-`python -m pip install -r requirements.txt`.
+área de la estructura. La instalación del paquete incluye `tkinterdnd2`
+para recibir estos archivos.
 
 #### Réplicas de celda
 
@@ -130,18 +168,20 @@ Indica la ruta del POSCAR. `space-filling` es el modelo predeterminado; elige
 `ball-stick` para mostrar esferas CPK y cilindros de enlace:
 
 ```bash
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --elevation 0 --suffix _top
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --elevation 90 --suffix _side
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --elevation 0 --suffix _top
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --elevation 90 --suffix _side
+saymol-render -i "/ruta/al/POSCAR" --elevation 0 --suffix _top
+saymol-render -i "/ruta/al/POSCAR" --elevation 90 --suffix _side
+saymol-render -i "/ruta/al/POSCAR" --model ball-stick --elevation 0 --suffix _top
+saymol-render -i "/ruta/al/POSCAR" --model ball-stick --elevation 90 --suffix _side
 ```
 
-Los PNG transparentes se guardan en `renders_tachyon/` junto al programa. Por
+Con los comandos instalados, los PNG transparentes se guardan en
+`renders_tachyon/` dentro de la carpeta de trabajo. Usa `-o` para elegir
+otra salida. Por
 defecto se muestran los átomos enumerados en el POSCAR. Ball-stick detecta
 enlaces por distancia directa con el factor covalente `1.2`. Sus radios por defecto
 son `--ball-stick-atom-scale 0.42` y `--bond-radius 0.095` Å. Todos los enlaces detectados,
 incluidos los metal-metal, se muestran por defecto; `--exclude-metal-metal` permite
-ocultarlos si la red queda demasiado densa. Consulta `python3 render_poscar_tachyon.py --help`
+ocultarlos si la red queda demasiado densa. Consulta `saymol-render --help`
 para ver todas las opciones.
 
 Añade `--show-cell` para incluir la celda unidad en el PNG o abrir el visor con

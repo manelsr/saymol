@@ -19,12 +19,14 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
+from importlib import import_module
 from itertools import product
 from operator import index
 from pathlib import Path
@@ -125,7 +127,7 @@ QUALITY_PRESETS = {"Borrador": (2, 8), "Estándar": (8, 64), "Alta": (16, 128)}
 MAC_VIEWER_LAUNCH = "SAYMOL_MAC_VIEWER_LAUNCH"
 
 
-def launch_macos_viewer() -> int:
+def launch_macos_viewer(argv: Sequence[str]) -> int:
     # macOS gets the Dock name from the running executable's app bundle.
     # Use this environment's own interpreter, keeping its packages and Tk.
     with tempfile.TemporaryDirectory(prefix="saymol-") as directory:
@@ -143,7 +145,8 @@ def launch_macos_viewer() -> int:
             }, stream)
         env = dict(os.environ, __PYVENV_LAUNCHER__=sys.executable)
         env[MAC_VIEWER_LAUNCH] = "1"
-        return subprocess.call([str(executable), str(Path(__file__).resolve()), *sys.argv[1:]], env=env)
+        entry = ["-m", f"{__package__}.render_poscar_tachyon"] if __package__ else [str(Path(__file__).resolve())]
+        return subprocess.call([str(executable), *entry, *argv], env=env)
 
 
 def original_light(camera: CameraOrientation) -> np.ndarray:
@@ -190,26 +193,24 @@ def parse_colors(overrides: list[str]) -> dict[str, tuple[int, int, int]]:
 
 
 def tachyon_executable(requested: Path | None) -> Path:
-    candidates = [requested] if requested else []
-    which = shutil.which("tachyon")
-    if which:
-        candidates.append(Path(which))
+    if requested is not None:
+        if requested.is_file() and os.access(requested, os.X_OK):
+            return requested.resolve()
+        raise FileNotFoundError(f"Tachyon no es ejecutable en la ruta indicada: {requested}")
+
+    which = shutil.which("tachyon") or shutil.which("tachyon-bin")
     script_dir = Path(__file__).resolve().parent
-    candidates.extend(
-        [
-            script_dir / "tachyon",
-            script_dir / "tachyon-src/compile/macosx/tachyon",
-            script_dir / "tachyon-src/compile/macosx-thr/tachyon",
-            Path("tachyon-src/compile/macosx/tachyon"),
-            Path("tachyon-src/compile/macosx-thr/tachyon"),
-        ]
-    )
+    candidates = [Path(which)] if which else []
+    candidates.append(script_dir / "tachyon")
+    if not __package__:
+        candidates.extend(script_dir / f"tachyon-src/compile/{target}/tachyon"
+                          for target in ("macosx", "macosx-thr", "linux-64-thr"))
     for candidate in candidates:
-        if candidate and candidate.is_file():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve()
     raise FileNotFoundError(
-        "No encuentro Tachyon. Instálalo/compílalo (instrucciones en el encabezado) "
-        "o indica la ruta con --tachyon-bin."
+        "No encuentro Tachyon. Instálalo con «conda install -c conda-forge tachyon» "
+        "y activa ese entorno, o indica la ruta al ejecutable con --tachyon-bin."
     )
 
 
@@ -812,7 +813,12 @@ def render_structure(
         staged.unlink(missing_ok=True)
 
 
-def main() -> int:
+def viewer_main() -> int:
+    return main(["--viewer", *sys.argv[1:]])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(
         description="Renderiza POSCAR con el motor Tachyon: AO, sombras y supersampling."
     )
@@ -822,7 +828,8 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, nargs=3, metavar=("A", "B", "C"), default=UNIT_REPEAT,
                         help="réplicas en los vectores de celda (default 1 1 1)")
     parser.add_argument("--dock-icon", type=Path, metavar="PNG", help="icono personalizado del visor")
-    parser.add_argument("-o", "--output-dir", type=Path, default=OUTPUT_DIR)
+    default_output = Path.cwd() / "renders_tachyon" if __package__ else OUTPUT_DIR
+    parser.add_argument("-o", "--output-dir", type=Path, default=default_output)
     parser.add_argument("--tachyon-bin", type=Path, help="ruta al ejecutable Tachyon")
     parser.add_argument("--pixels", type=int, default=3600, help="lado más largo (default 3600)")
     parser.add_argument("--model", choices=("space-filling", "ball-stick"), default="space-filling",
@@ -850,7 +857,7 @@ def main() -> int:
                         help="inclinación desde XY: 0=cenital, 90=lateral (default 0)")
     parser.add_argument("--suffix", default="", help="sufijo para el nombre del PNG (p. ej. _side)")
     parser.add_argument("--color", action="append", default=[], metavar="ELEMENTO=#RRGGBB")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.pixels < 800 or args.ball_scale <= 0:
         parser.error("--pixels debe ser >=800 y --ball-scale >0")
@@ -894,12 +901,15 @@ def main() -> int:
         if args.input and len(args.input) > 1:
             parser.error("--viewer admite un POSCAR inicial")
         if sys.platform == "darwin" and os.environ.pop(MAC_VIEWER_LAUNCH, None) is None:
-            return launch_macos_viewer()
+            result = launch_macos_viewer(argv)
+            if result != -signal.SIGABRT:
+                return result
+            print("macOS interrumpió el lanzador de SayMOL!. Abriendo el visor directamente.", file=sys.stderr)
         try:
-            from poscar_viewer import run_viewer
+            viewer = import_module(".poscar_viewer", __package__) if __package__ else import_module("poscar_viewer")
         except ImportError as exc:
             parser.error(f"el visor necesita un intérprete Python con Tkinter ({exc})")
-        return run_viewer(
+        return viewer.run_viewer(
             args.input[0] if args.input else None, args.output_dir, args.model, args.suffix,
             elevation_orientation(args.elevation), colors, args.bond_color,
             partial(load_geometry, **geometry_options), render, bond_radius=args.bond_radius,

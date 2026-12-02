@@ -19,11 +19,18 @@ import numpy as np
 from ase.data import atomic_numbers
 from PIL import Image, ImageTk
 
-from render_poscar_tachyon import (
-    CELL_COLOR, FALLBACK_COLOR, LIGHTING_PRESETS, QUALITY_PRESETS, UNIT_REPEAT, Camera, CameraOrientation,
-    DirectionalLight, Lighting, camera_frame, elevation_orientation, hex_rgb, original_lighting,
-    raster_frame, read_structure, repeat_suffix, unit_cell_edges, validate_repeat,
-)
+if __package__:
+    from .render_poscar_tachyon import (
+        CELL_COLOR, FALLBACK_COLOR, LIGHTING_PRESETS, QUALITY_PRESETS, UNIT_REPEAT, Camera, CameraOrientation,
+        DirectionalLight, Lighting, camera_frame, elevation_orientation, hex_rgb, original_lighting,
+        raster_frame, read_structure, repeat_suffix, unit_cell_edges, validate_repeat,
+    )
+else:
+    from render_poscar_tachyon import (
+        CELL_COLOR, FALLBACK_COLOR, LIGHTING_PRESETS, QUALITY_PRESETS, UNIT_REPEAT, Camera, CameraOrientation,
+        DirectionalLight, Lighting, camera_frame, elevation_orientation, hex_rgb, original_lighting,
+        raster_frame, read_structure, repeat_suffix, unit_cell_edges, validate_repeat,
+    )
 
 
 FRAME_SURROUND = "#e3e7ed"

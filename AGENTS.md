@@ -30,7 +30,8 @@ Antes de cambiar código, lee `context.md` y `README.md`. El programa principal 
 
 ## Dependencias y ejecutables
 
-- Python 3.10 o superior; dependencias listadas en `requirements.txt`.
+- Python 3.10 o superior; dependencias Python en `pyproject.toml`.
+  `environment.yml` proporciona Tk y Tachyon para el entorno Conda.
 - El script busca Tachyon en `tachyon-src/compile/macosx-thr/tachyon` junto a sí mismo,
   además de `PATH` y `--tachyon-bin`.
 - No copies ni incorpores código de otro renderizador; usa la sintaxis de escena y el

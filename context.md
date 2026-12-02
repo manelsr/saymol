@@ -12,14 +12,17 @@ vista cenital XY o lateral y permite elegir entre espacio lleno y bolas-y-varill
 - `poscar_viewer.py`: ventana Tkinter para elegir la orientación y guardar el PNG.
 - `poscar_icon.png`: icono predeterminado del visor, reemplazable con `--dock-icon`.
 - `AGENTS.md`: instrucciones de desarrollo que Codex debe leer antes de modificarlo.
-- `requirements.txt`: dependencias Python, incluido `tkinterdnd2` para
-  arrastrar archivos al visor.
+- `pyproject.toml`: paquete de Python, comandos instalables y dependencias,
+  incluido `tkinterdnd2` para el arrastre. `requirements.txt` instala ese paquete
+  desde el directorio del proyecto.
+- `environment.yml`: entorno Conda con Python, Tk y Tachyon.
 - `README.md`: preparación y comandos de uso.
 - `PROMPT_PARA_AGENTE.md`: plantilla de prompt para solicitar renders a un agente.
 - `PROMPT_CODEX_DESARROLLO.md`: prompt reutilizable para pedir cambios de código a Codex.
-- `tachyon-src/`: código fuente Tachyon, su licencia y el ejecutable compilado
+- `tachyon-src/`: copia local del código fuente, licencia y ejecutable compilado de Tachyon
   `tachyon-src/compile/macosx-thr/tachyon` para macOS Apple Silicon.
-- `renders_tachyon/`: salida PNG predeterminada; se crea al renderizar.
+- `renders_tachyon/`: salida predeterminada en el directorio de trabajo con
+  los comandos instalados, o junto al script si se ejecuta directamente.
 
 Usar la carpeta actual como proyecto. El `renders.zip` que pueda estar en ella es
 una copia anterior y puede no contener los últimos cambios; no usarlo como paquete
@@ -28,8 +31,8 @@ actual.
 ## Uso del CLI
 
 ```bash
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model space-filling --elevation 0
-python3 render_poscar_tachyon.py -i "/ruta/al/POSCAR" --model ball-stick --elevation 0
+saymol-render -i "/ruta/al/POSCAR" --model space-filling --elevation 0
+saymol-render -i "/ruta/al/POSCAR" --model ball-stick --elevation 0
 ```
 
 - `--model space-filling` es el predeterminado.
@@ -45,7 +48,7 @@ supersampling, luz direccional, sombras y ambient occlusion.
 
 ## Visor SayMOL!
 
-- `python3 render_poscar_tachyon.py --viewer -i "/ruta/al/POSCAR"` abre el visor
+- `saymol -i "/ruta/al/POSCAR"` abre el visor
   Tkinter. En macOS se inicia con el nombre de aplicación SayMOL! y permite
   sustituir el icono con `--dock-icon`.
   Se puede abrir un archivo arrastrándolo al área de la estructura.
@@ -113,10 +116,11 @@ Ball-stick reduce esos radios con `--ball-stick-atom-scale 0.42`; cilindros con
 
 ## Preparación del entorno
 
-Python 3.10 o superior. Crear un virtualenv e instalar `requirements.txt` según
-`README.md`. El Tachyon incluido está compilado para macOS Apple Silicon; para otra
-arquitectura, recompilar Tachyon desde `tachyon-src` y pasarlo con `--tachyon-bin` si
-el script no lo detecta automáticamente.
+El paquete requiere Python 3.10 o superior. `python -m pip install .`
+instala el icono, las dependencias Python y los comandos `saymol`
+(visor) y `saymol-render` (render directo). Conda proporciona Tk y Tachyon
+con `environment.yml`. También se puede elegir un ejecutable con
+`--tachyon-bin`. La vía directa desde el script sigue disponible.
 
 ## Verificación
 

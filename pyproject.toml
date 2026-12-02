@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "saymol"
+version = "0.1.0"
+description = "Visor y renderizador de estructuras POSCAR y CONTCAR con Tachyon"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ase",
+    "numpy",
+    "Pillow>=10.1",
+    "scipy",
+    "tkinterdnd2>=0.4.4.1",
+]
+
+[project.scripts]
+saymol = "saymol.render_poscar_tachyon:viewer_main"
+saymol-render = "saymol.render_poscar_tachyon:main"
+
+[project.urls]
+Repository = "https://github.com/manelsr/saymol"
+
+[tool.setuptools]
+packages = ["saymol"]
+package-dir = {saymol = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+saymol = ["poscar_icon.png"]
