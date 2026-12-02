@@ -10,6 +10,7 @@ vista cenital XY o lateral y permite elegir entre espacio lleno y bolas-y-varill
 
 - `render_poscar_tachyon.py`: programa principal.
 - `poscar_viewer.py`: ventana Tkinter para elegir la orientación y guardar el PNG.
+- `viewer_language.py`: interfaz en español, inglés y catalán, con preferencia local.
 - `poscar_icon.png`: icono predeterminado del visor, reemplazable con `--dock-icon`.
 - `AGENTS.md`: instrucciones de desarrollo que Codex debe leer antes de modificarlo.
 - `pyproject.toml`: paquete de Python, comandos instalables y dependencias,
@@ -57,15 +58,18 @@ supersampling, luz direccional, sombras y ambient occlusion.
   y aplica la escala global una vez. La edición en Å del visor introduce el
   radio efectivo y guarda su equivalente antes de escalar.
 - Las cámaras guardan orientación, zoom, centro de giro XYZ y desplazamiento
-  H/V. El visor conserva las cámaras por POSCAR durante la sesión. La casilla
+  H/V. El selector Girar/Mover, el arrastre secundario y Mayús + arrastre
+  permiten desplazar el encuadre con el ratón. El indicador XYZ proyecta los
+  ejes con la misma base que la geometría y Tachyon. El visor conserva las cámaras por POSCAR durante la sesión. La casilla
   **Mostrar contorno de celda** incluye las 12 aristas exteriores tanto en
   el visor como en el render. El panel **Celda** permite elegir las réplicas
   A × B × C, compartidas por el visor, la vista previa y el lote.
-- Los presets de iluminación Actual, Suave, Contraste y Uniforme usan Tachyon.
-  La vista **Actual** conserva la dirección y los ajustes de la CLI anterior.
-  Las luces añadidas o editadas indican color, intensidad, ángulos respecto
-  a la cámara y estado de activación. La vista previa rápida usa el mismo
-  motor en un hilo de trabajo con resolución y muestras reducidas.
+- Los presets de iluminación Original, Suave, Contraste y Uniforme usan Tachyon.
+  **Original** conserva la dirección y los ajustes de la CLI anterior.
+  Se orienta la fuente arrastrando en un disco y eligiendo delante o detrás.
+  Los valores de azimut, elevación e intensidad se guardan en el mismo formato
+  de presets. **Aplicar y previsualizar** ejecuta Tachyon en segundo plano con
+  resolución y muestras reducidas.
 - Los presets de escena son archivos JSON versionados que guardan cámaras,
   iluminación, modelo, colores, réplicas, escalas y radios de átomos y enlaces.
 - La exportación separa resolución y muestras de calidad. Permite fondo sólido

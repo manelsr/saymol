@@ -84,6 +84,9 @@ También puedes arrastrar un POSCAR o CONTCAR desde el gestor de archivos al
 área de la estructura. La instalación del paquete incluye `tkinterdnd2`
 para recibir estos archivos.
 
+Cambia el **Idioma** del visor en el panel derecho. Puedes elegir español,
+inglés o catalán y la elección se recuerda al volver a abrir SayMOL!.
+
 #### Réplicas de celda
 
 En **Celda**, indica cuántas copias quieres en cada vector de red con **A**,
@@ -96,12 +99,16 @@ se guarda en los presets de escena. El POSCAR de origen queda intacto.
 
 #### Cámaras
 
-Arrastra sobre la estructura para girar y usa **Mayús + arrastre** para
-desplazar el encuadre. La rueda, **+** y **−** ajustan el zoom ortográfico.
+En el visor, selecciona **Girar** o **Mover** para elegir qué hace el arrastre
+con el botón izquierdo. También puedes desplazar el encuadre con el botón
+derecho, el central o **Mayús + arrastre**. La rueda, **+** y **−** ajustan el
+zoom ortográfico.
 Los botones **XY**, **XZ** e **YZ** usan los planos cartesianos. **a\***,
 **b\*** y **c\*** miran perpendicularmente a las caras BC, CA y AB,
-respectivamente. El indicador XYZ gira con la cámara. Un punto indica un
-eje hacia ti y una cruz, hacia el fondo.
+respectivamente. El indicador XYZ usa la misma proyección que la estructura
+y Tachyon. Un punto indica el eje positivo hacia ti y una cruz, hacia el
+fondo. En la vista XY predeterminada, +X apunta a la izquierda y +Y hacia
+arriba, según la proyección de Tachyon.
 
 En el panel **Cámaras**, puedes crear, duplicar, renombrar y eliminar vistas.
 Cada una recuerda su orientación, zoom, desplazamiento H/V y centro de giro.
@@ -123,13 +130,19 @@ conserva sus propios radios y escala. **Restablecer** recupera el color inicial
 del elemento y el radio predeterminado del modelo a la escala actual.
 En bolas y varillas puedes ajustar también el radio de enlace en Å.
 
-**Iluminación** ofrece **Actual**, **Suave**, **Contraste** y **Uniforme**.
-Puedes añadir luces direccionales, editar su azimut, elevación, intensidad y
-color, activarlas o desactivarlas y eliminarlas. Los ángulos son relativos a la
-cámara. A 0° de azimut y elevación, la luz incide desde la cámara. El azimut
-positivo desplaza la fuente hacia la derecha y la elevación positiva la sube.
-**Vista previa rápida** abre una imagen de Tachyon calculada en segundo plano
-con la misma geometría, fondo e iluminación, hasta 540 px y con menos muestras.
+**Iluminación** ofrece **Original**, **Suave**, **Contraste** y **Uniforme**.
+Selecciona una luz y pulsa **Editar**. Arrastra el punto en el disco para
+colocarla arriba, abajo, a la izquierda o a la derecha de la imagen. Elige
+**Delante** o **Detrás** para cambiar de lado respecto a la cámara. El centro
+del disco representa una luz que apunta de frente o desde atrás, y el borde
+representa una luz lateral. Los campos de azimut y elevación permiten un ajuste
+numérico. Puedes regular la potencia, elegir un color y activar o desactivar
+cada luz. Al volver a **Personalizada**, se recuperan tus últimos ajustes
+durante la sesión.
+
+Usa **Aplicar y previsualizar** para ver el efecto en Tachyon. La vista previa se
+calcula en segundo plano a un máximo de 540 px y con menos muestras. La vista
+interactiva sirve para encuadrar la geometría.
 
 **Guardar preset…** y **Cargar preset…** guardan y recuperan en JSON el conjunto
 de cámaras, la iluminación, el modelo, la paleta, las escalas y los radios por

@@ -99,13 +99,19 @@ class DirectionalLight:
     color: tuple[int, int, int] = (255, 255, 255)
     enabled: bool = True
 
-    def direction(self, camera: CameraOrientation) -> np.ndarray:
+    def screen_source(self) -> tuple[float, float, float]:
+        """Return source components along screen right, up and toward the viewer."""
         azimuth, elevation = map(math.radians, (self.azimuth, self.elevation))
-        toward_light = (
-            math.cos(elevation) * (math.sin(azimuth) * camera.right - math.cos(azimuth) * camera.view)
-            + math.sin(elevation) * camera.up
+        return (
+            math.cos(elevation) * math.sin(azimuth),
+            math.sin(elevation),
+            math.cos(elevation) * math.cos(azimuth),
         )
-        return -toward_light
+
+    def direction(self, camera: CameraOrientation) -> np.ndarray:
+        # Tachyon takes the direction the light travels, away from the source.
+        right, up, front = self.screen_source()
+        return -right * camera.right - up * camera.up + front * camera.view
 
 
 @dataclass(frozen=True)
